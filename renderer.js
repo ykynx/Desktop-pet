@@ -30,17 +30,37 @@ const pointerNdc = new THREE.Vector2(0, 0);
 const smoothPointer = new THREE.Vector2(0, 0);
 
 let vrm = null;
-let headBone = null;
-let neckBone = null;
-let chestBone = null;
-let spineBone = null;
-let hipsBone = null;
+let xzSign = 1;
+const bones = {};
+let hipsRestPosition = new THREE.Vector3();
+let sitDrop = 0.68;
 let headWorldY = 1.4;
+
+const reactions = { sleep: true, dance: true, tired: true, wave: true };
+let idleActive = false;
+let tiredActive = false;
 
 let pausedByMain = false;
 let dragging = false;
 let overBody = false;
 let ignoringMouse = true;
+
+let sleepWeight = 0;
+let danceWeight = 0;
+let tiredWeight = 0;
+let waveWeight = 0;
+let happyWeight = 0;
+let waveUntil = 0;
+
+let audioStream = null;
+let audioContext = null;
+let audioAnalyser = null;
+let audioData = null;
+let audioStarting = false;
+let audioRetryAt = 0;
+let loudTime = 0;
+let quietTime = 0;
+let danceTarget = false;
 
 const restPose = new Map();
 const offsetEuler = new THREE.Euler();
@@ -53,8 +73,9 @@ function captureRest(bone) {
 function applyOffset(bone, x, y, z) {
   if (!bone) return;
   const base = restPose.get(bone);
+  if (!base) return;
   bone.quaternion.copy(base);
-  offsetEuler.set(x, y, z);
+  offsetEuler.set(x * xzSign, y, z * xzSign);
   offsetQuat.setFromEuler(offsetEuler);
   bone.quaternion.multiply(offsetQuat);
 }
@@ -83,6 +104,95 @@ function frameCamera(topY) {
   camera.updateProjectionMatrix();
 }
 
+async function startAudioWatch() {
+  if (audioStream || audioStarting || !reactions.dance) return;
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') return;
+
+  audioStarting = true;
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+
+    if (!reactions.dance || stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((track) => track.stop());
+      if (reactions.dance) audioRetryAt = performance.now() + 3000;
+      return;
+    }
+
+    audioStream = stream;
+    audioContext = new AudioContext();
+    const source = audioContext.createMediaStreamSource(stream);
+    audioAnalyser = audioContext.createAnalyser();
+    audioAnalyser.fftSize = 512;
+    audioAnalyser.smoothingTimeConstant = 0.4;
+    source.connect(audioAnalyser);
+    audioData = new Uint8Array(audioAnalyser.fftSize);
+
+    if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener('ended', () => stopAudioWatch());
+    });
+  } catch (error) {
+    audioRetryAt = performance.now() + 4000;
+  } finally {
+    audioStarting = false;
+  }
+}
+
+function stopAudioWatch() {
+  danceTarget = false;
+  loudTime = 0;
+  quietTime = 0;
+
+  if (audioStream) {
+    audioStream.getTracks().forEach((track) => track.stop());
+    audioStream = null;
+  }
+  if (audioContext) {
+    audioContext.close().catch(() => {});
+    audioContext = null;
+  }
+  audioAnalyser = null;
+  audioData = null;
+}
+
+function ensureAudioWatch() {
+  if (!reactions.dance) return;
+
+  if (audioStream) {
+    if (audioContext && audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+    return;
+  }
+
+  if (performance.now() < audioRetryAt) return;
+  startAudioWatch();
+}
+
+function updateAudio(dt) {
+  if (!audioAnalyser || !audioData) {
+    danceTarget = false;
+    return;
+  }
+
+  audioAnalyser.getByteTimeDomainData(audioData);
+  let sum = 0;
+  for (let i = 0; i < audioData.length; i++) {
+    const value = (audioData[i] - 128) / 128;
+    sum += value * value;
+  }
+  const rms = Math.sqrt(sum / audioData.length);
+
+  if (rms > 0.015) {
+    loudTime += dt;
+    quietTime = 0;
+    if (loudTime > 0.25) danceTarget = true;
+  } else {
+    quietTime += dt;
+    loudTime = 0;
+    if (quietTime > 2.2) danceTarget = false;
+  }
+}
+
 const loader = new GLTFLoader();
 loader.register((parser) => new VRMLoaderPlugin(parser));
 
@@ -95,8 +205,10 @@ loader.load(
       return;
     }
 
-    if (vrm.meta && vrm.meta.metaVersion === '0') {
+    const isVrm0 = vrm.meta && vrm.meta.metaVersion === '0';
+    if (isVrm0) {
       vrm.scene.rotation.y = Math.PI;
+      xzSign = -1;
     }
 
     vrm.scene.traverse((object) => {
@@ -107,22 +219,35 @@ loader.load(
     vrm.scene.updateWorldMatrix(true, true);
 
     const humanoid = vrm.humanoid;
-    headBone = humanoid.getNormalizedBoneNode('head');
-    neckBone = humanoid.getNormalizedBoneNode('neck');
-    chestBone = humanoid.getNormalizedBoneNode('chest') || humanoid.getNormalizedBoneNode('upperChest');
-    spineBone = humanoid.getNormalizedBoneNode('spine');
-    hipsBone = humanoid.getNormalizedBoneNode('hips');
+    bones.hips = humanoid.getNormalizedBoneNode('hips');
+    bones.spine = humanoid.getNormalizedBoneNode('spine');
+    bones.chest = humanoid.getNormalizedBoneNode('chest') || humanoid.getNormalizedBoneNode('upperChest');
+    bones.neck = humanoid.getNormalizedBoneNode('neck');
+    bones.head = humanoid.getNormalizedBoneNode('head');
+    bones.leftUpperArm = humanoid.getNormalizedBoneNode('leftUpperArm');
+    bones.leftLowerArm = humanoid.getNormalizedBoneNode('leftLowerArm');
+    bones.rightUpperArm = humanoid.getNormalizedBoneNode('rightUpperArm');
+    bones.rightLowerArm = humanoid.getNormalizedBoneNode('rightLowerArm');
+    bones.leftUpperLeg = humanoid.getNormalizedBoneNode('leftUpperLeg');
+    bones.leftLowerLeg = humanoid.getNormalizedBoneNode('leftLowerLeg');
+    bones.rightUpperLeg = humanoid.getNormalizedBoneNode('rightUpperLeg');
+    bones.rightLowerLeg = humanoid.getNormalizedBoneNode('rightLowerLeg');
 
-    [headBone, neckBone, chestBone, spineBone, hipsBone].forEach(captureRest);
+    Object.values(bones).forEach(captureRest);
+
+    if (bones.hips) {
+      hipsRestPosition.copy(bones.hips.position);
+      sitDrop = Math.max(0.3, hipsRestPosition.y - 0.14);
+    }
 
     const headPosition = new THREE.Vector3();
     const rawHead = humanoid.getRawBoneNode('head');
     if (rawHead) {
       rawHead.getWorldPosition(headPosition);
-    } else if (headBone) {
-      headBone.getWorldPosition(headPosition);
+    } else if (bones.head) {
+      bones.head.getWorldPosition(headPosition);
     }
-    headWorldY = rawHead || headBone ? headPosition.y : 1.35;
+    headWorldY = rawHead || bones.head ? headPosition.y : 1.35;
 
     const topY = Math.max(headWorldY + 0.22, 1.2);
     frameCamera(topY);
@@ -172,7 +297,9 @@ window.addEventListener('mouseleave', () => {
 });
 
 window.addEventListener('mousedown', (event) => {
-  if (event.button !== 0 || dragging || !vrm || !overBody) return;
+  if (event.button !== 0) return;
+  ensureAudioWatch();
+  if (dragging || !vrm || !overBody) return;
   dragging = true;
   document.body.style.cursor = 'grabbing';
   api.dragStart();
@@ -183,6 +310,13 @@ window.addEventListener('mouseup', (event) => {
   dragging = false;
   document.body.style.cursor = overBody ? 'grab' : 'default';
   api.dragEnd();
+});
+
+window.addEventListener('dblclick', (event) => {
+  if (event.button !== 0) return;
+  ensureAudioWatch();
+  if (!vrm || !overBody || !reactions.wave) return;
+  waveUntil = elapsed + 1.7;
 });
 
 window.addEventListener('blur', () => {
@@ -205,6 +339,33 @@ if (api && api.onPaused) {
   });
 }
 
+if (api && api.onIdle) {
+  api.onIdle((value) => {
+    idleActive = Boolean(value);
+  });
+}
+
+if (api && api.onTired) {
+  api.onTired((value) => {
+    tiredActive = Boolean(value);
+  });
+}
+
+if (api && api.onReaction) {
+  api.onReaction((state) => {
+    if (!state || !(state.name in reactions)) return;
+    reactions[state.name] = Boolean(state.enabled);
+
+    if (state.name === 'dance') {
+      if (reactions.dance) ensureAudioWatch();
+      else stopAudioWatch();
+    }
+    if (state.name === 'sleep' && !reactions.sleep) idleActive = false;
+    if (state.name === 'tired' && !reactions.tired) tiredActive = false;
+    if (state.name === 'wave' && !reactions.wave) waveUntil = 0;
+  });
+}
+
 function setBlink(value) {
   const manager = vrm && vrm.expressionManager;
   if (!manager) return;
@@ -215,7 +376,19 @@ function setBlink(value) {
   }
 }
 
+function setHappy(value) {
+  const manager = vrm && vrm.expressionManager;
+  if (!manager) return;
+  try {
+    manager.setValue('happy', value);
+  } catch (error) {
+    // The model has no happy expression.
+  }
+}
+
 let elapsed = 0;
+let breathPhase = 0;
+let beatPhase = 0;
 let nextBlinkTime = 2.5 + Math.random() * 3;
 let blinkStartTime = -1;
 
@@ -225,14 +398,90 @@ function update(dt) {
   smoothPointer.lerp(pointerNdc, 1 - Math.exp(-dt * 10));
   const p = smoothPointer;
 
-  const breath = Math.sin((elapsed / 4.2) * Math.PI * 2);
-  const sway = Math.sin((elapsed / 9.0) * Math.PI * 2);
+  updateAudio(dt);
 
-  applyOffset(hipsBone, 0, sway * 0.015, 0);
-  applyOffset(spineBone, breath * 0.012, -sway * 0.006, 0);
-  applyOffset(chestBone, breath * 0.018, 0, 0);
-  applyOffset(neckBone, -p.y * 0.10, p.x * 0.16, 0);
-  applyOffset(headBone, -p.y * 0.14, p.x * 0.22, 0);
+  const musicPlaying = reactions.dance && danceTarget;
+  danceWeight += ((musicPlaying ? 1 : 0) - danceWeight) * Math.min(1, dt * 4);
+
+  const wantSleep = reactions.sleep && idleActive && !musicPlaying;
+  sleepWeight += ((wantSleep ? 1 : 0) - sleepWeight) * Math.min(1, dt * 2.2);
+
+  const wantTired = reactions.tired && tiredActive && sleepWeight < 0.6 && danceWeight < 0.5;
+  tiredWeight += ((wantTired ? 1 : 0) - tiredWeight) * Math.min(1, dt * 2.5);
+
+  const waving = reactions.wave && elapsed < waveUntil;
+  waveWeight += ((waving ? 1 : 0) - waveWeight) * Math.min(1, dt * (waving ? 12 : 5));
+  happyWeight += ((waving ? 0.55 : 0) + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
+
+  const s = sleepWeight;
+  const t = tiredWeight;
+  const d = danceWeight;
+  const w = waveWeight;
+
+  const calm = Math.max(s, t * 0.7);
+  breathPhase += dt * ((Math.PI * 2) / (4.2 + calm * 2.6));
+  beatPhase += dt * (112 / 60) * Math.PI * 2;
+
+  const breath = Math.sin(breathPhase);
+  const sway = Math.sin((elapsed / 9.0) * Math.PI * 2);
+  const lf = 1 - s * 0.85;
+
+  let hipsRx = -0.15 * s;
+  let hipsRy = 0;
+  let hipsRz = sway * 0.012;
+  let hipsDrop = -sitDrop * s;
+
+  let spineRx = breath * 0.012 * (1 - s * 0.3) + 0.05 * t;
+  let spineRy = -sway * 0.006;
+  let spineRz = 0;
+
+  let chestRx = breath * 0.018 * (1 - s * 0.3) + 0.10 * s + 0.06 * t;
+  let chestRy = 0;
+  let chestRz = 0;
+
+  let neckRx = -p.y * 0.10 * lf + 0.16 * s + 0.07 * t;
+  let neckRy = p.x * 0.16 * lf;
+  let neckRz = 0;
+
+  let headRx = -p.y * 0.14 * lf + 0.30 * s + 0.13 * t;
+  let headRy = p.x * 0.22 * lf;
+  let headRz = 0.08 * s;
+
+  let luaRx = 0, luaRy = -0.30 * s, luaRz = -0.50 * s - 0.10 * t;
+  let llaRx = 0, llaRy = 0, llaRz = 0;
+  let ruaRx = 0, ruaRy = 0.30 * s, ruaRz = 0.50 * s + 0.10 * t;
+  let rlaRx = 0, rlaRy = 0, rlaRz = 0;
+
+  let lulRx = -1.5 * s, lulRy = 0, lulRz = 0.14 * s;
+  let lllRx = 0.15 * s;
+  let rulRx = -1.5 * s, rulRy = 0, rulRz = -0.14 * s;
+  let rllRx = 0.15 * s;
+
+  if (d > 0.001) {
+    const groove = Math.sin(beatPhase * 0.5);
+    const nod = Math.sin(beatPhase);
+
+    spineRz += 0.10 * groove * d;
+    spineRy += -0.10 * groove * d;
+    chestRz += 0.08 * groove * d;
+    chestRy += -0.12 * groove * d;
+    headRz += 0.10 * groove * d;
+    headRx += 0.05 * nod * d;
+
+    const leftPump = 0.55 + 0.45 * nod;
+    const rightPump = 0.55 - 0.45 * nod;
+    luaRz += leftPump * d;
+    llaRz += 0.40 * leftPump * d;
+    ruaRz += -rightPump * d;
+    rlaRz += -0.40 * rightPump * d;
+  }
+
+  if (w > 0.001) {
+    ruaRz += -1.45 * w;
+    ruaRy += 0.35 * w;
+    rlaRz += (-0.45 + 0.35 * Math.sin(elapsed * 13)) * w;
+    headRz += 0.08 * w;
+  }
 
   lookTarget.position.set(p.x * 2.2, headWorldY + p.y * 1.4, 1.6);
 
@@ -249,7 +498,27 @@ function update(dt) {
       blink = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
     }
   }
-  setBlink(blink);
+  const eyesClosed = Math.max(s, t * 0.4);
+  setBlink(Math.min(1, Math.max(blink, eyesClosed)));
+  setHappy(Math.min(1, happyWeight));
+
+  applyOffset(bones.hips, hipsRx, hipsRy, hipsRz);
+  if (bones.hips) {
+    bones.hips.position.copy(hipsRestPosition);
+    bones.hips.position.y += hipsDrop;
+  }
+  applyOffset(bones.spine, spineRx, spineRy, spineRz);
+  applyOffset(bones.chest, chestRx, chestRy, chestRz);
+  applyOffset(bones.neck, neckRx, neckRy, neckRz);
+  applyOffset(bones.head, headRx, headRy, headRz);
+  applyOffset(bones.leftUpperArm, luaRx, luaRy, luaRz);
+  applyOffset(bones.leftLowerArm, llaRx, llaRy, llaRz);
+  applyOffset(bones.rightUpperArm, ruaRx, ruaRy, ruaRz);
+  applyOffset(bones.rightLowerArm, rlaRx, rlaRy, rlaRz);
+  applyOffset(bones.leftUpperLeg, lulRx, lulRy, lulRz);
+  applyOffset(bones.leftLowerLeg, lllRx, 0, 0);
+  applyOffset(bones.rightUpperLeg, rulRx, rulRy, rulRz);
+  applyOffset(bones.rightLowerLeg, rllRx, 0, 0);
 
   vrm.update(dt);
 }
@@ -275,3 +544,4 @@ function animate(now) {
 }
 
 requestAnimationFrame(animate);
+ensureAudioWatch();

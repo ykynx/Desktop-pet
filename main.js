@@ -1,8 +1,14 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen, session, desktopCapturer } = require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const APP_SCHEME = 'app';
+const IDLE_SECONDS = 120;
+const CPU_HIGH = 0.8;
+const CPU_LOW = 0.7;
+const CPU_SAMPLES = 3;
+const POLL_MS = 2000;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -32,6 +38,22 @@ let tray = null;
 let dragState = null;
 let mouseIgnored = true;
 
+const reactions = {
+  sleep: true,
+  dance: true,
+  tired: true,
+  wave: true
+};
+
+let idleTimer = null;
+let isIdle = false;
+
+let cpuTimer = null;
+let isTired = false;
+let cpuPrevious = null;
+let cpuHighCount = 0;
+let cpuLowCount = 0;
+
 function registerAppProtocol() {
   const root = path.resolve(__dirname);
 
@@ -53,6 +75,12 @@ function registerAppProtocol() {
       return new Response('Not found', { status: 404 });
     }
   });
+}
+
+function send(channel, value) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, value);
+  }
 }
 
 function createTrayIcon() {
@@ -78,23 +106,131 @@ function createTrayIcon() {
   return nativeImage.createFromBitmap(buffer, { width: size, height: size });
 }
 
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    {
+      label: 'Reactions',
+      submenu: [
+        {
+          label: 'Sleep when idle',
+          type: 'checkbox',
+          checked: reactions.sleep,
+          click: (item) => setReaction('sleep', item.checked)
+        },
+        {
+          label: 'Dance when audio plays',
+          type: 'checkbox',
+          checked: reactions.dance,
+          click: (item) => setReaction('dance', item.checked)
+        },
+        {
+          label: 'Tired look on high CPU',
+          type: 'checkbox',
+          checked: reactions.tired,
+          click: (item) => setReaction('tired', item.checked)
+        },
+        {
+          label: 'Wave on double-click',
+          type: 'checkbox',
+          checked: reactions.wave,
+          click: (item) => setReaction('wave', item.checked)
+        }
+      ]
+    },
+    { type: 'separator' },
+    {
+      label: 'Exit',
+      click: () => app.quit()
+    }
+  ]);
+}
+
+function refreshTrayMenu() {
+  if (tray) tray.setContextMenu(buildTrayMenu());
+}
+
+function setReaction(name, enabled) {
+  if (!(name in reactions)) return;
+  reactions[name] = enabled;
+  refreshTrayMenu();
+  send('reaction', { name, enabled });
+
+  if (name === 'sleep' && !enabled && isIdle) {
+    isIdle = false;
+    send('idle-state', false);
+  }
+  if (name === 'tired' && !enabled && isTired) {
+    isTired = false;
+    send('tired-state', false);
+  }
+  if (!reactions.tired) {
+    cpuHighCount = 0;
+    cpuLowCount = 0;
+  }
+}
+
 function createTray() {
   tray = new Tray(createTrayIcon());
   tray.setToolTip('Desktop Companion');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      {
-        label: 'Exit',
-        click: () => app.quit()
-      }
-    ])
-  );
+  refreshTrayMenu();
+}
+
+function startIdleWatch() {
+  if (idleTimer) return;
+  idleTimer = setInterval(() => {
+    const idle = reactions.sleep && powerMonitor.getSystemIdleTime() >= IDLE_SECONDS;
+    if (idle !== isIdle) {
+      isIdle = idle;
+      send('idle-state', isIdle);
+    }
+  }, POLL_MS);
+}
+
+function readCpuTimes() {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    for (const type in cpu.times) total += cpu.times[type];
+    idle += cpu.times.idle;
+  }
+  return { idle, total };
+}
+
+function startCpuWatch() {
+  if (cpuTimer) return;
+  cpuPrevious = readCpuTimes();
+  cpuTimer = setInterval(() => {
+    const current = readCpuTimes();
+    const totalDelta = current.total - cpuPrevious.total;
+    const idleDelta = current.idle - cpuPrevious.idle;
+    cpuPrevious = current;
+    if (totalDelta <= 0) return;
+
+    const usage = 1 - idleDelta / totalDelta;
+
+    if (usage > CPU_HIGH) {
+      cpuHighCount++;
+      cpuLowCount = 0;
+    } else {
+      cpuHighCount = 0;
+      if (usage < CPU_LOW) cpuLowCount++;
+    }
+
+    let next = isTired;
+    if (!isTired && cpuHighCount >= CPU_SAMPLES) next = true;
+    if (isTired && cpuLowCount >= CPU_SAMPLES) next = false;
+    if (!reactions.tired) next = false;
+
+    if (next !== isTired) {
+      isTired = next;
+      send('tired-state', isTired);
+    }
+  }, POLL_MS);
 }
 
 function sendPaused(paused) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('paused', paused);
-  }
+  send('paused', paused);
 }
 
 function createWindow() {
@@ -134,6 +270,14 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) mainWindow.showInactive();
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    for (const [name, enabled] of Object.entries(reactions)) {
+      send('reaction', { name, enabled });
+    }
+    send('idle-state', isIdle);
+    send('tired-state', isTired);
   });
 
   mainWindow.on('hide', () => sendPaused(true));
@@ -193,8 +337,24 @@ if (!gotLock) {
 } else {
   app.whenReady().then(() => {
     registerAppProtocol();
+
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      desktopCapturer
+        .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+        .then((sources) => {
+          if (sources.length > 0) {
+            callback({ video: sources[0], audio: 'loopback' });
+          } else {
+            callback({});
+          }
+        })
+        .catch(() => callback({}));
+    });
+
     createWindow();
     createTray();
+    startIdleWatch();
+    startCpuWatch();
 
     powerMonitor.on('lock-screen', () => sendPaused(true));
     powerMonitor.on('unlock-screen', () => sendPaused(false));
