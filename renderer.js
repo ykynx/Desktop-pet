@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 
 const api = window.companion;
 const canvas = document.getElementById('stage');
@@ -27,6 +27,9 @@ const personalityEl = document.getElementById('personality');
 const saveSettingsButton = document.getElementById('saveSettings');
 const settingsStatusEl = document.getElementById('settingsStatus');
 const appsTextEl = document.getElementById('appsText');
+const scaleSliderEl = document.getElementById('scaleSlider');
+const scaleValueEl = document.getElementById('scaleValue');
+const startWithWindowsEl = document.getElementById('startWithWindows');
 
 const PROVIDER_BASE_URLS = {
   ollama: 'http://localhost:11434/v1',
@@ -39,16 +42,17 @@ const PROVIDER_MODELS = {
   cloud: 'gpt-4o-mini'
 };
 
-const VIEW_WIDTH = canvas.clientWidth || 420;
-const VIEW_HEIGHT = canvas.clientHeight || 640;
+const BASE_WIDTH = 420;
+const BASE_HEIGHT = 640;
+const ASPECT = BASE_WIDTH / BASE_HEIGHT;
 
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-renderer.setSize(VIEW_WIDTH, VIEW_HEIGHT, false);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+renderer.setSize(BASE_WIDTH, BASE_HEIGHT, false);
 renderer.setClearColor(0x000000, 0);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(22, VIEW_WIDTH / VIEW_HEIGHT, 0.05, 30);
+const camera = new THREE.PerspectiveCamera(22, ASPECT, 0.05, 30);
 
 scene.add(new THREE.AmbientLight(0xffffff, 1.6));
 const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -80,6 +84,8 @@ let pausedByMain = false;
 let dragging = false;
 let overBody = false;
 let ignoringMouse = true;
+let fullscreenActive = false;
+let uiScale = 1;
 
 let sleepWeight = 0;
 let danceWeight = 0;
@@ -139,8 +145,16 @@ function showMessage(text) {
   messageEl.style.display = 'block';
 }
 
+function applyScale(scale) {
+  const value = Number.isFinite(scale) ? Math.min(1.6, Math.max(0.6, scale)) : 1;
+  uiScale = value;
+  canvas.style.width = `${BASE_WIDTH * value}px`;
+  canvas.style.height = `${BASE_HEIGHT * value}px`;
+  renderer.setSize(BASE_WIDTH * value, BASE_HEIGHT * value, false);
+}
+
 function frameCamera(topY) {
-  const aspect = VIEW_WIDTH / VIEW_HEIGHT;
+  const aspect = ASPECT;
   camera.aspect = aspect;
 
   const fov = THREE.MathUtils.degToRad(camera.fov);
@@ -199,6 +213,10 @@ async function openSettings() {
     languageEl.value = settings.language;
     personalityEl.value = settings.personality;
     appsTextEl.value = settings.appsText || '';
+    const scaleValue = Number.isFinite(settings.scale) ? settings.scale : 1;
+    scaleSliderEl.value = String(scaleValue);
+    scaleValueEl.textContent = `${Math.round(scaleValue * 100)}%`;
+    startWithWindowsEl.checked = Boolean(settings.startWithWindows);
     apiKeyEl.value = '';
     apiKeyEl.placeholder = settings.provider === 'cloud' ? 'sk-...' : 'Not needed for local';
     keyHintEl.textContent = settings.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
@@ -298,6 +316,10 @@ providerEl.addEventListener('change', () => {
   apiKeyEl.placeholder = provider === 'cloud' ? 'sk-...' : 'Not needed for local';
 });
 
+scaleSliderEl.addEventListener('input', () => {
+  scaleValueEl.textContent = `${Math.round(parseFloat(scaleSliderEl.value) * 100)}%`;
+});
+
 saveSettingsButton.addEventListener('click', async () => {
   const payload = {
     provider: providerEl.value,
@@ -306,6 +328,8 @@ saveSettingsButton.addEventListener('click', async () => {
     language: languageEl.value,
     personality: personalityEl.value,
     appsText: appsTextEl.value,
+    scale: parseFloat(scaleSliderEl.value),
+    startWithWindows: startWithWindowsEl.checked,
     apiKey: apiKeyEl.value
   };
   let result;
@@ -350,6 +374,7 @@ async function startAudioWatch() {
     audioAnalyser.smoothingTimeConstant = 0.4;
     source.connect(audioAnalyser);
     audioData = new Uint8Array(audioAnalyser.fftSize);
+    stream.getVideoTracks().forEach((track) => track.stop());
 
     if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
 
@@ -420,19 +445,53 @@ function updateAudio(dt) {
 const loader = new GLTFLoader();
 loader.register((parser) => new VRMLoaderPlugin(parser));
 
-loader.load(
-  './assets/character.vrm',
-  (gltf) => {
+function loadCharacter(url) {
+  if (vrm) {
+    scene.remove(vrm.scene);
+    vrm = null;
+    restPose.clear();
+    Object.keys(bones).forEach((key) => {
+      delete bones[key];
+    });
+    sleepWeight = 0;
+    danceWeight = 0;
+    tiredWeight = 0;
+    waveWeight = 0;
+    mouthWeight = 0;
+  }
+
+  messageEl.style.display = 'block';
+  messageEl.textContent = 'Loading...';
+
+  loader.load(
+    url,
+    (gltf) => {
     vrm = gltf.userData.vrm;
     if (!vrm) {
-      showMessage('The file assets/character.vrm is not a valid VRM model.');
+      showMessage('The character file is not a valid VRM model.');
       return;
+    }
+
+    try {
+      if (VRMUtils && typeof VRMUtils.removeUnnecessaryVertices === 'function') {
+        VRMUtils.removeUnnecessaryVertices(gltf.scene);
+      }
+      if (VRMUtils && typeof VRMUtils.combineSkeletons === 'function') {
+        VRMUtils.combineSkeletons(gltf.scene);
+      }
+      if (VRMUtils && typeof VRMUtils.combineMorphs === 'function') {
+        VRMUtils.combineMorphs(vrm);
+      }
+    } catch (error) {
+      // Optimizations are optional.
     }
 
     const isVrm0 = vrm.meta && vrm.meta.metaVersion === '0';
     if (isVrm0) {
       vrm.scene.rotation.y = Math.PI;
       xzSign = -1;
+    } else {
+      xzSign = 1;
     }
 
     vrm.scene.traverse((object) => {
@@ -483,13 +542,14 @@ loader.load(
     }
 
     messageEl.style.display = 'none';
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-    showMessage('Could not load assets/character.vrm');
-  }
-);
+    },
+    undefined,
+    (error) => {
+      console.error(error);
+      showMessage('Could not load the character model.');
+    }
+  );
+}
 
 function updateHover() {
   if (dragging) return;
@@ -699,12 +759,34 @@ if (api && api.onTimerDone) {
   });
 }
 
+if (api && api.onScale) {
+  api.onScale((scale) => applyScale(scale));
+}
+
+if (api && api.onFullscreen) {
+  api.onFullscreen((value) => {
+    fullscreenActive = Boolean(value);
+  });
+}
+
+if (api && api.onVrmChanged) {
+  api.onVrmChanged(() => {
+    loadCharacter('./user-character.vrm');
+  });
+}
+
+function startWithSettings(settings) {
+  if (settings && settings.language) setRtl(settings.language);
+  applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
+  loadCharacter(settings && settings.hasCustomVrm ? './user-character.vrm' : './assets/character.vrm');
+}
+
 if (api && api.getSettings) {
   api.getSettings()
-    .then((settings) => {
-      if (settings && settings.language) setRtl(settings.language);
-    })
-    .catch(() => {});
+    .then((settings) => startWithSettings(settings))
+    .catch(() => startWithSettings(null));
+} else {
+  startWithSettings(null);
 }
 
 function setBlink(value) {
@@ -885,12 +967,13 @@ let lastFrameTime = 0;
 function animate(now) {
   requestAnimationFrame(animate);
 
-  if (!vrm || pausedByMain || document.hidden) {
+  if (!vrm || pausedByMain || fullscreenActive || document.hidden) {
     lastFrameTime = 0;
     return;
   }
 
-  if (lastFrameTime && now - lastFrameTime < FRAME_MS) return;
+  const frameMs = sleepWeight > 0.7 ? 1000 / 12 : FRAME_MS;
+  if (lastFrameTime && now - lastFrameTime < frameMs) return;
 
   const dt = lastFrameTime ? Math.min((now - lastFrameTime) / 1000, 0.1) : 0;
   lastFrameTime = now;

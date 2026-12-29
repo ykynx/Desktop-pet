@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Welcome</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: #141420;
+      color: #f2f2f8;
+      font: 14px/1.55 system-ui, sans-serif;
+    }
+    main {
+      box-sizing: border-box;
+      height: 100%;
+      padding: 26px 30px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 24px;
+    }
+    p {
+      margin: 0;
+      color: #c9c9dc;
+    }
+    .card {
+      background: #1c1c2c;
+      border: 1px solid #2c2c44;
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: #b9b9cc;
+    }
+    label.check {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      color: #f2f2f8;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+    input[type="checkbox"] {
+      width: auto;
+    }
+    button {
+      background: #3a6df0;
+      color: #ffffff;
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #34344c;
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .hint {
+      font-size: 12px;
+      color: #9f9fb5;
+    }
+    .grow {
+      flex: 1;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Desktop Companion</h1>
+    <p>A small 3D companion that stands above your Windows taskbar. She chats with AI, reacts to what you do, and can run a few safe PC actions for you.</p>
+
+    <div class="card">
+      <label class="check">
+        <input id="wStart" type="checkbox" />
+        Start with Windows
+      </label>
+
+      <label>Character size
+        <input id="wScale" type="range" min="0.6" max="1.6" step="0.05" value="1" />
+        <span id="wScaleValue" class="hint">100%</span>
+      </label>
+
+      <div class="row">
+        <button id="wChoose" type="button">Choose .vrm file</button>
+        <span id="wVrmName" class="hint grow">Using the included character</span>
+      </div>
+      <span class="hint">You can change all of these later from Settings inside the chat bubble.</span>
+    </div>
+
+    <div class="row">
+      <span class="grow"></span>
+      <button id="wSkip" class="secondary" type="button">Skip</button>
+      <button id="wFinish" type="button">Get started</button>
+    </div>
+  </main>
+
+  <script>
+    const wStart = document.getElementById('wStart');
+    const wScale = document.getElementById('wScale');
+    const wScaleValue = document.getElementById('wScaleValue');
+    const wChoose = document.getElementById('wChoose');
+    const wVrmName = document.getElementById('wVrmName');
+    const wSkip = document.getElementById('wSkip');
+    const wFinish = document.getElementById('wFinish');
+
+    function updateScaleLabel() {
+      wScaleValue.textContent = Math.round(parseFloat(wScale.value) * 100) + '%';
+    }
+
+    wScale.addEventListener('input', updateScaleLabel);
+
+    window.companion.getSettings().then((settings) => {
+      if (!settings) return;
+      wStart.checked = Boolean(settings.startWithWindows);
+      if (Number.isFinite(settings.scale)) {
+        wScale.value = String(settings.scale);
+      }
+      if (settings.hasCustomVrm && settings.customVrmName) {
+        wVrmName.textContent = settings.customVrmName;
+      }
+      updateScaleLabel();
+    }).catch(() => updateScaleLabel());
+
+    wChoose.addEventListener('click', async () => {
+      try {
+        const result = await window.companion.chooseVrm();
+        if (result && result.ok) {
+          wVrmName.textContent = result.name;
+        }
+      } catch (error) {
+        // Ignore chooser errors.
+      }
+    });
+
+    async function finish() {
+      wFinish.disabled = true;
+      wSkip.disabled = true;
+      try {
+        await window.companion.welcomeFinish({
+          startWithWindows: wStart.checked,
+          scale: parseFloat(wScale.value)
+        });
+      } catch (error) {
+        // Ignore finish errors.
+      }
+      window.close();
+    }
+
+    wFinish.addEventListener('click', finish);
+    wSkip.addEventListener('click', finish);
+  </script>
+</body>
+</html>

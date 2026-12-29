@@ -165,6 +165,21 @@
       user-select: text;
       -webkit-user-select: text;
     }
+    input[type="checkbox"] {
+      width: auto;
+    }
+    input[type="range"] {
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+    .row-label {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #f2f2f8;
+    }
     label {
       display: flex;
       flex-direction: column;
@@ -255,6 +270,16 @@
 
       <label>Allowed apps (one per line: Name = path or exe)
         <textarea id="appsText" rows="5" placeholder="Notepad = notepad.exe"></textarea>
+      </label>
+
+      <label>Character size
+        <input id="scaleSlider" type="range" min="0.6" max="1.6" step="0.05" value="1" />
+        <span id="scaleValue" class="hint">100%</span>
+      </label>
+
+      <label class="row-label">
+        <input id="startWithWindows" type="checkbox" />
+        Start with Windows
       </label>
 
       <button id="saveSettings" type="button">Save</button>

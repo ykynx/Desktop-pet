@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen, session, desktopCapturer, safeStorage, shell, Notification } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen, session, desktopCapturer, safeStorage, shell, Notification, dialog } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,7 +11,10 @@ const CPU_LOW = 0.7;
 const CPU_SAMPLES = 3;
 const POLL_MS = 2000;
 const VIEW_WIDTH = 420;
+const VIEW_HEIGHT = 640;
 const PANEL_WIDTH = 340;
+const SCALE_MIN = 0.6;
+const SCALE_MAX = 1.6;
 
 const DEFAULT_APPS_TEXT = [
   'Notepad = notepad.exe',
@@ -50,13 +53,24 @@ const DEFAULT_SETTINGS = {
   model: 'llama3.2',
   language: 'ar',
   personality: '',
-  appsText: DEFAULT_APPS_TEXT
+  appsText: DEFAULT_APPS_TEXT,
+  scale: 1,
+  startWithWindows: false,
+  vrmPath: '',
+  welcomed: false
 };
 
 let mainWindow = null;
+let welcomeWindow = null;
 let tray = null;
 let dragState = null;
 let mouseIgnored = true;
+
+let uiScale = 1;
+let chatPanelOpen = false;
+let fullscreenActive = false;
+let fullscreenBusy = false;
+let fullscreenTimer = null;
 
 const reactions = {
   sleep: true,
@@ -89,6 +103,15 @@ function registerAppProtocol() {
       const url = new URL(request.url);
       let relativePath = decodeURIComponent(url.pathname);
       if (relativePath === '/' || relativePath === '') relativePath = '/index.html';
+
+      if (relativePath === '/user-character.vrm') {
+        const vrmPath = loadSettings().vrmPath;
+        if (!vrmPath || !fs.existsSync(vrmPath)) {
+          return new Response('Not found', { status: 404 });
+        }
+        const userData = await fs.promises.readFile(vrmPath);
+        return new Response(userData, { headers: { 'content-type': 'model/gltf-binary' } });
+      }
 
       const filePath = path.resolve(path.join(root, relativePath));
       if (filePath !== root && !filePath.startsWith(root + path.sep)) {
@@ -260,9 +283,17 @@ function sendPaused(paused) {
   send('paused', paused);
 }
 
+function viewSize(scale) {
+  return {
+    width: Math.round(VIEW_WIDTH * scale),
+    height: Math.round(VIEW_HEIGHT * scale)
+  };
+}
+
 function createWindow() {
-  const width = VIEW_WIDTH;
-  const height = 640;
+  const size = viewSize(uiScale);
+  const width = size.width;
+  const height = size.height;
   const area = screen.getPrimaryDisplay().workArea;
 
   mainWindow = new BrowserWindow({
@@ -305,6 +336,8 @@ function createWindow() {
     }
     send('idle-state', isIdle);
     send('tired-state', isTired);
+    send('fullscreen', fullscreenActive);
+    send('scale-changed', uiScale);
   });
 
   mainWindow.on('hide', () => sendPaused(true));
@@ -314,6 +347,41 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+function createWelcomeWindow() {
+  welcomeWindow = new BrowserWindow({
+    width: 520,
+    height: 640,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    autoHideMenuBar: true,
+    title: 'Welcome',
+    backgroundColor: '#141420',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  welcomeWindow.setMenuBarVisibility(false);
+  welcomeWindow.setAlwaysOnTop(true, 'screen-saver');
+  welcomeWindow.loadURL(`${APP_SCHEME}://bundle/welcome.html`);
+
+  welcomeWindow.once('ready-to-show', () => {
+    if (welcomeWindow) welcomeWindow.show();
+  });
+
+  welcomeWindow.on('closed', () => {
+    welcomeWindow = null;
+    const current = loadSettings();
+    if (!current.welcomed) {
+      persistSettings({ ...current, welcomed: true });
+    }
   });
 }
 
@@ -353,6 +421,10 @@ function keyFile() {
   return path.join(app.getPath('userData'), 'key.bin');
 }
 
+function clampScale(value) {
+  return Math.min(SCALE_MAX, Math.max(SCALE_MIN, value));
+}
+
 function loadSettings() {
   let stored = {};
   try {
@@ -366,7 +438,11 @@ function loadSettings() {
     model: typeof stored.model === 'string' ? stored.model : DEFAULT_SETTINGS.model,
     language: ['ar', 'fr', 'en'].includes(stored.language) ? stored.language : DEFAULT_SETTINGS.language,
     personality: typeof stored.personality === 'string' ? stored.personality : '',
-    appsText: typeof stored.appsText === 'string' ? stored.appsText : DEFAULT_APPS_TEXT
+    appsText: typeof stored.appsText === 'string' ? stored.appsText : DEFAULT_APPS_TEXT,
+    scale: Number.isFinite(stored.scale) ? clampScale(stored.scale) : DEFAULT_SETTINGS.scale,
+    startWithWindows: stored.startWithWindows === true,
+    vrmPath: typeof stored.vrmPath === 'string' && stored.vrmPath.toLowerCase().endsWith('.vrm') ? stored.vrmPath : '',
+    welcomed: stored.welcomed === true
   };
 }
 
@@ -404,6 +480,42 @@ function removeApiKey() {
   } catch (error) {
     // Ignore removal errors.
   }
+}
+
+function applyLoginItem(enabled) {
+  try {
+    if (app.isPackaged) {
+      app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args: [] });
+    } else {
+      app.setLoginItemSettings({ openAtLogin: enabled });
+    }
+  } catch (error) {
+    // Ignore login item errors.
+  }
+}
+
+function applyWindowScale(scale) {
+  uiScale = clampScale(scale);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const bounds = mainWindow.getBounds();
+  const rightEdge = bounds.x + bounds.width;
+  const bottomEdge = bounds.y + bounds.height;
+  const size = viewSize(uiScale);
+  const width = size.width + (chatPanelOpen ? PANEL_WIDTH : 0);
+  const height = size.height;
+  const display = screen.getDisplayMatching(bounds);
+  const area = display.workArea;
+
+  let x = rightEdge - width;
+  let y = bottomEdge - height;
+  if (x < area.x) x = area.x;
+  if (y < area.y) y = area.y;
+  if (x + width > area.x + area.width) x = area.x + area.width - width;
+  if (y + height > area.y + area.height) y = area.y + area.height - height;
+
+  mainWindow.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
+  send('scale-changed', uiScale);
 }
 
 function buildEndpoint(baseUrl) {
@@ -466,6 +578,11 @@ function keyTapScript(vk, times) {
   return `Add-Type -TypeDefinition '${csharp}'\n1..${times} | ForEach-Object { [CompanionKeys]::Tap(${vk}); Start-Sleep -Milliseconds 60 }`;
 }
 
+function foregroundFullscreenScript() {
+  const csharp = 'using System; using System.Runtime.InteropServices; using System.Text; public static class FsCheck { [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L; public int T; public int R; public int B; } [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n); public static string Check() { IntPtr h = GetForegroundWindow(); if (h == IntPtr.Zero) return "0"; StringBuilder sb = new StringBuilder(256); GetClassName(h, sb, 256); string cls = sb.ToString(); if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow") return "0"; RECT r; if (!GetWindowRect(h, out r)) return "0"; int w = GetSystemMetrics(0); int ht = GetSystemMetrics(1); if (r.L <= 0 && r.T <= 0 && r.R >= w && r.B >= ht) return "1"; return "0"; } }';
+  return `Add-Type -TypeDefinition '${csharp}'\n[FsCheck]::Check()`;
+}
+
 function runPowerShell(script) {
   return new Promise((resolve) => {
     let child;
@@ -499,6 +616,69 @@ function runPowerShell(script) {
       resolve(code === 0);
     });
   });
+}
+
+function runPowerShellCapture(script) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      const encoded = Buffer.from(script, 'utf16le').toString('base64');
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        shell: false
+      });
+    } catch (error) {
+      resolve('');
+      return;
+    }
+
+    let output = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch (error) {
+        // Ignore kill errors.
+      }
+      resolve(output.trim());
+    }, 8000);
+
+    child.stdout.on('data', (data) => {
+      output += data.toString();
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve('');
+    });
+    child.on('exit', () => {
+      clearTimeout(timer);
+      resolve(output.trim());
+    });
+  });
+}
+
+function startFullscreenWatch() {
+  if (fullscreenTimer) return;
+
+  const check = () => {
+    if (fullscreenBusy) return;
+    fullscreenBusy = true;
+    runPowerShellCapture(foregroundFullscreenScript())
+      .then((output) => {
+        fullscreenBusy = false;
+        const next = output === '1';
+        if (next !== fullscreenActive) {
+          fullscreenActive = next;
+          send('fullscreen', fullscreenActive);
+        }
+      })
+      .catch(() => {
+        fullscreenBusy = false;
+      });
+  };
+
+  fullscreenTimer = setInterval(check, 10000);
+  setTimeout(check, 4000);
 }
 
 async function takeScreenshot() {
@@ -772,7 +952,13 @@ async function runAction(action) {
 }
 
 ipcMain.handle('settings:get', () => {
-  return { ...loadSettings(), hasKey: hasSavedKey() };
+  const settings = loadSettings();
+  return {
+    ...settings,
+    hasKey: hasSavedKey(),
+    hasCustomVrm: Boolean(settings.vrmPath && fs.existsSync(settings.vrmPath)),
+    customVrmName: settings.vrmPath ? path.basename(settings.vrmPath) : ''
+  };
 });
 
 ipcMain.handle('settings:save', (_event, payload) => {
@@ -784,17 +970,62 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const language = payload && ['ar', 'fr', 'en'].includes(payload.language) ? payload.language : current.language;
   const personality = payload && typeof payload.personality === 'string' ? payload.personality : current.personality;
   const appsText = payload && typeof payload.appsText === 'string' ? payload.appsText : current.appsText;
+  const startWithWindows = payload && typeof payload.startWithWindows === 'boolean' ? payload.startWithWindows : current.startWithWindows;
+  const scale = payload && Number.isFinite(payload.scale) ? clampScale(payload.scale) : current.scale;
+  const welcomed = payload && typeof payload.welcomed === 'boolean' ? payload.welcomed : current.welcomed;
+  let vrmPath = current.vrmPath;
+  if (payload && typeof payload.vrmPath === 'string') {
+    const candidate = payload.vrmPath.trim();
+    vrmPath = candidate && candidate.toLowerCase().endsWith('.vrm') && fs.existsSync(candidate) ? candidate : '';
+  }
 
   try {
-    persistSettings({ provider, baseUrl, model, language, personality, appsText });
+    persistSettings({ provider, baseUrl, model, language, personality, appsText, startWithWindows, scale, vrmPath, welcomed });
     if (payload && payload.removeKey) removeApiKey();
     if (payload && typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
       saveApiKey(payload.apiKey.trim());
     }
+    applyLoginItem(startWithWindows);
+    if (scale !== uiScale) applyWindowScale(scale);
     return { ok: true, hasKey: hasSavedKey() };
   } catch (error) {
     return { ok: false, error: error.message || 'Could not save settings.' };
   }
+});
+
+ipcMain.handle('vrm:choose', async () => {
+  const owner = welcomeWindow && !welcomeWindow.isDestroyed() ? welcomeWindow : mainWindow;
+  const options = {
+    title: 'Choose a VRM model',
+    filters: [{ name: 'VRM model', extensions: ['vrm'] }],
+    properties: ['openFile']
+  };
+  let result;
+  try {
+    result = owner && !owner.isDestroyed() ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+  } catch (error) {
+    return { ok: false, error: 'Could not open the file dialog.' };
+  }
+  if (result.canceled || !result.filePaths.length) return { ok: false };
+  const file = result.filePaths[0];
+  if (!file.toLowerCase().endsWith('.vrm') || !fs.existsSync(file)) {
+    return { ok: false, error: 'Please choose a .vrm file.' };
+  }
+  const settings = loadSettings();
+  persistSettings({ ...settings, vrmPath: file });
+  send('vrm-changed', true);
+  return { ok: true, path: file, name: path.basename(file) };
+});
+
+ipcMain.handle('welcome:finish', (_event, payload) => {
+  const current = loadSettings();
+  const startWithWindows = payload && typeof payload.startWithWindows === 'boolean' ? payload.startWithWindows : current.startWithWindows;
+  const scale = payload && Number.isFinite(payload.scale) ? clampScale(payload.scale) : current.scale;
+  persistSettings({ ...current, startWithWindows, scale, welcomed: true });
+  applyLoginItem(startWithWindows);
+  if (scale !== uiScale) applyWindowScale(scale);
+  if (welcomeWindow && !welcomeWindow.isDestroyed()) welcomeWindow.close();
+  return { ok: true };
 });
 
 ipcMain.handle('chat:reset', () => {
@@ -987,16 +1218,25 @@ ipcMain.on('drag:end', () => stopDrag());
 
 ipcMain.on('chat:window', (_event, open) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  chatPanelOpen = Boolean(open);
+
   const bounds = mainWindow.getBounds();
   const rightEdge = bounds.x + bounds.width;
-  const width = open ? VIEW_WIDTH + PANEL_WIDTH : VIEW_WIDTH;
+  const bottomEdge = bounds.y + bounds.height;
+  const size = viewSize(uiScale);
+  const width = size.width + (chatPanelOpen ? PANEL_WIDTH : 0);
+  const height = size.height;
   const display = screen.getDisplayMatching(bounds);
   const area = display.workArea;
 
   let x = rightEdge - width;
+  let y = bottomEdge - height;
   if (x < area.x) x = area.x;
+  if (y < area.y) y = area.y;
+  if (x + width > area.x + area.width) x = area.x + area.width - width;
+  if (y + height > area.y + area.height) y = area.y + area.height - height;
 
-  mainWindow.setBounds({ x, y: bounds.y, width, height: bounds.height });
+  mainWindow.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
 });
 
 const gotLock = app.requestSingleInstanceLock();
@@ -1007,6 +1247,10 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.desktopcompanion.app');
     registerAppProtocol();
+
+    const startupSettings = loadSettings();
+    uiScale = startupSettings.scale;
+    applyLoginItem(startupSettings.startWithWindows);
 
     session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
       desktopCapturer
@@ -1025,17 +1269,35 @@ if (!gotLock) {
     createTray();
     startIdleWatch();
     startCpuWatch();
+    startFullscreenWatch();
 
-    powerMonitor.on('lock-screen', () => sendPaused(true));
-    powerMonitor.on('unlock-screen', () => sendPaused(false));
-    powerMonitor.on('suspend', () => sendPaused(true));
-    powerMonitor.on('resume', () => sendPaused(false));
+    if (!startupSettings.welcomed) {
+      createWelcomeWindow();
+    }
+
+    powerMonitor.on('lock-screen', () => {
+      sendPaused(true);
+      send('fullscreen', true);
+    });
+    powerMonitor.on('unlock-screen', () => {
+      sendPaused(false);
+      send('fullscreen', fullscreenActive);
+    });
+    powerMonitor.on('suspend', () => {
+      sendPaused(true);
+      send('fullscreen', true);
+    });
+    powerMonitor.on('resume', () => {
+      sendPaused(false);
+      send('fullscreen', fullscreenActive);
+    });
   });
 
   app.on('before-quit', () => {
     stopDrag();
     for (const handle of activeTimers) clearTimeout(handle);
     activeTimers.clear();
+    if (fullscreenTimer) clearInterval(fullscreenTimer);
   });
   app.on('window-all-closed', () => app.quit());
 }
