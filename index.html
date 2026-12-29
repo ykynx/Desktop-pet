@@ -126,6 +126,22 @@
       background: #5a2330;
       color: #ffd7de;
     }
+    .msg.confirm {
+      background: #2f3550;
+    }
+    .confirm-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    button.secondary {
+      background: #44445c;
+    }
+    .confirm-status {
+      margin-top: 6px;
+      font-size: 12px;
+      color: #b9b9cc;
+    }
     #chatForm {
       display: flex;
       align-items: flex-end;
@@ -235,6 +251,10 @@
 
       <label>Personality
         <textarea id="personality" rows="3" placeholder="Example: cheerful, teasing, loves coffee"></textarea>
+      </label>
+
+      <label>Allowed apps (one per line: Name = path or exe)
+        <textarea id="appsText" rows="5" placeholder="Notepad = notepad.exe"></textarea>
       </label>
 
       <button id="saveSettings" type="button">Save</button>

@@ -1,4 +1,5 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen, session, desktopCapturer, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen, session, desktopCapturer, safeStorage, shell, Notification } = require('electron');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -11,6 +12,14 @@ const CPU_SAMPLES = 3;
 const POLL_MS = 2000;
 const VIEW_WIDTH = 420;
 const PANEL_WIDTH = 340;
+
+const DEFAULT_APPS_TEXT = [
+  'Notepad = notepad.exe',
+  'Calculator = calc.exe',
+  'Paint = mspaint.exe',
+  'Explorer = explorer.exe',
+  'Edge = C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+].join('\n');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -40,7 +49,8 @@ const DEFAULT_SETTINGS = {
   baseUrl: 'http://localhost:11434/v1',
   model: 'llama3.2',
   language: 'ar',
-  personality: ''
+  personality: '',
+  appsText: DEFAULT_APPS_TEXT
 };
 
 let mainWindow = null;
@@ -66,6 +76,10 @@ let cpuLowCount = 0;
 
 let chatHistory = [];
 let chatBusy = false;
+
+const pendingConfirms = new Map();
+let confirmSeq = 1;
+const activeTimers = new Set();
 
 function registerAppProtocol() {
   const root = path.resolve(__dirname);
@@ -351,7 +365,8 @@ function loadSettings() {
     baseUrl: typeof stored.baseUrl === 'string' && stored.baseUrl ? stored.baseUrl : DEFAULT_SETTINGS.baseUrl,
     model: typeof stored.model === 'string' ? stored.model : DEFAULT_SETTINGS.model,
     language: ['ar', 'fr', 'en'].includes(stored.language) ? stored.language : DEFAULT_SETTINGS.language,
-    personality: typeof stored.personality === 'string' ? stored.personality : ''
+    personality: typeof stored.personality === 'string' ? stored.personality : '',
+    appsText: typeof stored.appsText === 'string' ? stored.appsText : DEFAULT_APPS_TEXT
   };
 }
 
@@ -397,13 +412,363 @@ function buildEndpoint(baseUrl) {
   return `${trimmed}/chat/completions`;
 }
 
+function parseApps(appsText) {
+  const result = [];
+  const lines = String(appsText || '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    const name = line.slice(0, eq).trim();
+    let target = line.slice(eq + 1).trim();
+    if (target.startsWith('"') && target.endsWith('"') && target.length > 1) {
+      target = target.slice(1, -1);
+    }
+    if (name && target) result.push({ name, target });
+  }
+  return result;
+}
+
 function buildSystemPrompt(settings) {
   const languageName = { ar: 'Arabic', fr: 'French', en: 'English' }[settings.language] || 'English';
+  const appNames = parseApps(settings.appsText).map((item) => item.name).join(', ') || '(none)';
   let prompt = `You are a friendly 3D companion character living on the user's Windows desktop. Keep replies short and conversational, usually one to three sentences. Always reply in ${languageName}.`;
   if (settings.personality && settings.personality.trim()) {
     prompt += `\nPersonality: ${settings.personality.trim()}`;
   }
+  prompt += `\n\nYou can control the PC only by returning one of these JSON actions. If the user asks you to do one of them, reply with ONLY one raw JSON object and nothing else (no markdown, no explanation):\n`;
+  prompt += `{"action":"open_app","app":"NAME"}\n`;
+  prompt += `{"action":"open_website","url":"https://example.com"}\n`;
+  prompt += `{"action":"volume","direction":"up","steps":5}\n`;
+  prompt += `{"action":"media_play_pause"}\n`;
+  prompt += `{"action":"set_timer","seconds":300,"label":"tea"}\n`;
+  prompt += `{"action":"take_screenshot"}\n`;
+  prompt += `{"action":"lock_pc"}\n`;
+  prompt += `Allowed app names: ${appNames}.\nNever invent other actions. If the user is just chatting, reply normally in ${languageName}.`;
   return prompt;
+}
+
+function formatDuration(seconds) {
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'}`;
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return `${minutes} minute${minutes === 1 ? '' : 's'}${rest ? ` ${rest} second${rest === 1 ? '' : 's'}` : ''}`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.round((seconds % 3600) / 60);
+  return `${hours} hour${hours === 1 ? '' : 's'}${minutes ? ` ${minutes} minute${minutes === 1 ? '' : 's'}` : ''}`;
+}
+
+function keyTapScript(vk, times) {
+  const csharp = 'using System; using System.Runtime.InteropServices; public static class CompanionKeys { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); public static void Tap(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); } }';
+  return `Add-Type -TypeDefinition '${csharp}'\n1..${times} | ForEach-Object { [CompanionKeys]::Tap(${vk}); Start-Sleep -Milliseconds 60 }`;
+}
+
+function runPowerShell(script) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      const encoded = Buffer.from(script, 'utf16le').toString('base64');
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        windowsHide: true,
+        stdio: 'ignore',
+        shell: false
+      });
+    } catch (error) {
+      resolve(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch (error) {
+        // Ignore kill errors.
+      }
+      resolve(false);
+    }, 10000);
+
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
+}
+
+async function takeScreenshot() {
+  try {
+    const display = screen.getPrimaryDisplay();
+    const scale = display.scaleFactor || 1;
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: {
+        width: Math.round(display.size.width * scale),
+        height: Math.round(display.size.height * scale)
+      }
+    });
+    const source = sources.find((item) => String(item.display_id) === String(display.id)) || sources[0];
+    if (!source || source.thumbnail.isEmpty()) return null;
+
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const folder = app.getPath('pictures');
+    const file = path.join(folder, `CompanionScreenshot-${stamp}.png`);
+    fs.writeFileSync(file, source.thumbnail.toPNG());
+    return file;
+  } catch (error) {
+    return null;
+  }
+}
+
+function validateAction(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const action = obj.action;
+
+  if (action === 'open_app') {
+    const appName = typeof obj.app === 'string' ? obj.app.trim() : '';
+    if (!appName || appName.length > 60) return null;
+    return { type: 'open_app', appName, needsConfirm: true, confirmText: `Open ${appName}?` };
+  }
+
+  if (action === 'open_website') {
+    const raw = typeof obj.url === 'string' ? obj.url.trim() : '';
+    if (!raw || raw.length > 2000) return null;
+    let candidate = raw;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(candidate)) candidate = `https://${candidate}`;
+    let url;
+    try {
+      url = new URL(candidate);
+    } catch (error) {
+      return null;
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (!url.hostname) return null;
+    return {
+      type: 'open_website',
+      url: url.toString(),
+      host: url.hostname,
+      needsConfirm: true,
+      confirmText: `Open website ${url.hostname}?`
+    };
+  }
+
+  if (action === 'volume') {
+    const direction = obj.direction;
+    if (direction !== 'up' && direction !== 'down' && direction !== 'mute') return null;
+    let steps = 5;
+    if (Number.isFinite(obj.steps)) steps = Math.round(obj.steps);
+    steps = Math.max(1, Math.min(25, steps));
+    return { type: 'volume', direction, steps };
+  }
+
+  if (action === 'media_play_pause') {
+    return { type: 'media_play_pause' };
+  }
+
+  if (action === 'set_timer') {
+    const seconds = Math.round(Number(obj.seconds));
+    if (!Number.isFinite(seconds) || seconds < 1 || seconds > 86400) return null;
+    let label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 60) : '';
+    if (!label) label = 'Timer';
+    return { type: 'set_timer', seconds, label };
+  }
+
+  if (action === 'take_screenshot') {
+    return { type: 'take_screenshot' };
+  }
+
+  if (action === 'lock_pc') {
+    return { type: 'lock_pc', needsConfirm: true, confirmText: 'Lock the PC?' };
+  }
+
+  return null;
+}
+
+function parseAiJson(text) {
+  let trimmed = String(text || '').trim();
+  if (trimmed.startsWith('```')) {
+    trimmed = trimmed.replace(/^```[a-zA-Z0-9_-]*\s*/, '');
+    trimmed = trimmed.replace(/```\s*$/, '').trim();
+  }
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  if (trimmed.length > 1000) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch (error) {
+    return null;
+  }
+}
+
+function parseKeywordCommand(input) {
+  if (typeof input !== 'string') return null;
+  const cleaned = input.trim().replace(/[.!?؟]+$/g, '').trim();
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+
+  if (/^(screenshot|take a screenshot|take screenshot|screen shot|capture (the )?screen|screenshot please|لقطة|لقطة شاشة|خذ لقطة|صور الشاشة|capture d'écran)$/i.test(cleaned)) {
+    return { type: 'take_screenshot' };
+  }
+
+  if (/^(lock|lock pc|lock computer|lock the pc|lock the computer|lock screen|lock the screen|قفل|اقفل|اقفل الجهاز|اقفل الكمبيوتر|قفل الجهاز|قفل الكمبيوتر|قفل الشاشة|verrouille|verrouiller|verrouille le pc|verrouiller le pc|verrouille l'ordinateur|verrouiller l'ordinateur)$/i.test(cleaned)) {
+    return { type: 'lock_pc', needsConfirm: true, confirmText: 'Lock the PC?' };
+  }
+
+  if (/^(play|pause|play pause|play\/pause|play music|pause music|music play|music pause|lecture|pause musique|lecture pause|شغل الموسيقى|شغل الاغنية|شغل الأغنية|وقف الموسيقى|ايقاف الموسيقى|إيقاف الموسيقى)$/i.test(cleaned)) {
+    return { type: 'media_play_pause' };
+  }
+
+  if (/^(volume up|louder|increase volume|turn (it )?up|turn volume up|ارفع الصوت|علي الصوت|زود الصوت|volume \+)$/i.test(cleaned)) {
+    return { type: 'volume', direction: 'up', steps: 5 };
+  }
+  if (/^(volume down|quieter|decrease volume|turn (it )?down|turn volume down|اخفض الصوت|نزل الصوت|وطي الصوت|volume -)$/i.test(cleaned)) {
+    return { type: 'volume', direction: 'down', steps: 5 };
+  }
+  if (/^(mute|unmute|toggle mute|كتم|اكتم|كتم الصوت|muet)$/i.test(cleaned)) {
+    return { type: 'volume', direction: 'mute', steps: 1 };
+  }
+
+  const timerMatch = lower.match(/^(?:set (?:a )?timer|timer|minuteur|مؤقت|تايمر|نبهني بعد|ذكرني بعد)\s*(?:for|بعد|dans)?\s*(\d+)\s*([a-z\u0600-\u06FF]*)/i);
+  if (timerMatch) {
+    const value = parseInt(timerMatch[1], 10);
+    const unit = (timerMatch[2] || '').toLowerCase();
+    let multiplier = 1;
+    if (unit.startsWith('h') || unit.startsWith('heure') || unit.includes('ساع')) multiplier = 3600;
+    else if (unit.startsWith('m') || unit.includes('دقيق') || unit.includes('دقائق')) multiplier = 60;
+    const seconds = value * multiplier;
+    if (seconds >= 1 && seconds <= 86400) {
+      return { type: 'set_timer', seconds, label: 'Timer' };
+    }
+  }
+
+  const siteMatch = cleaned.match(/^(?:open|visit|go to|ouvre|ouvrir|visite|افتح|زور)\s+(?:(?:the\s+)?(?:website|site|le site|موقع)\s+)?((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?)$/i);
+  if (siteMatch) {
+    return validateAction({ action: 'open_website', url: siteMatch[1] });
+  }
+
+  const appMatch = cleaned.match(/^(?:open|launch|start|run|ouvre|ouvrir|lance|lancer|افتح|شغل)\s+(.+)$/i);
+  if (appMatch) {
+    const wanted = appMatch[1].trim().toLowerCase();
+    const apps = parseApps(loadSettings().appsText);
+    const app = apps.find((item) => item.name.toLowerCase() === wanted);
+    if (app) return validateAction({ action: 'open_app', app: app.name });
+  }
+
+  return null;
+}
+
+async function executeAction(action) {
+  try {
+    if (action.type === 'open_app') {
+      if (!action.target) {
+        send('pc:message', `The entry for ${action.appName} is not valid.`);
+        return;
+      }
+      const child = spawn(action.target, [], { detached: true, stdio: 'ignore', shell: false });
+      child.on('error', (error) => send('pc:message', `Could not open ${action.appName}: ${error.message}`));
+      child.unref();
+      send('pc:message', `Opened ${action.appName}.`);
+      return;
+    }
+
+    if (action.type === 'open_website') {
+      await shell.openExternal(action.url);
+      send('pc:message', `Opened ${action.host} in your browser.`);
+      return;
+    }
+
+    if (action.type === 'volume') {
+      if (action.direction === 'mute') {
+        await runPowerShell(keyTapScript(173, 1));
+        send('pc:message', 'Mute toggled.');
+      } else {
+        const vk = action.direction === 'up' ? 175 : 174;
+        await runPowerShell(keyTapScript(vk, action.steps));
+        send('pc:message', action.direction === 'up' ? 'Volume up.' : 'Volume down.');
+      }
+      return;
+    }
+
+    if (action.type === 'media_play_pause') {
+      await runPowerShell(keyTapScript(179, 1));
+      send('pc:message', 'Play/Pause sent.');
+      return;
+    }
+
+    if (action.type === 'set_timer') {
+      const handle = setTimeout(() => {
+        activeTimers.delete(handle);
+        try {
+          if (Notification.isSupported()) {
+            new Notification({ title: 'Timer', body: action.label }).show();
+          }
+        } catch (error) {
+          // Ignore notification errors.
+        }
+        send('timer-done', { label: action.label });
+        send('pc:message', `Timer finished: ${action.label}`);
+      }, action.seconds * 1000);
+      activeTimers.add(handle);
+      send('pc:message', `Timer set for ${formatDuration(action.seconds)}.`);
+      return;
+    }
+
+    if (action.type === 'take_screenshot') {
+      const file = await takeScreenshot();
+      if (file) send('pc:message', `Screenshot saved: ${file}`);
+      else send('pc:message', 'Could not take a screenshot.');
+      return;
+    }
+
+    if (action.type === 'lock_pc') {
+      send('pc:message', 'Locking the PC.');
+      spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { detached: true, stdio: 'ignore' }).unref();
+      return;
+    }
+  } catch (error) {
+    send('pc:message', `Action failed: ${error.message || 'unknown error'}`);
+  }
+}
+
+function resolveAppAction(action) {
+  if (action.type !== 'open_app') return action;
+  const apps = parseApps(loadSettings().appsText);
+  const found = apps.find((item) => item.name.toLowerCase() === action.appName.toLowerCase());
+  if (!found) {
+    send('pc:message', `App "${action.appName}" is not in your allowed apps list.`);
+    return null;
+  }
+  const target = found.target;
+  const isPath = /[\\/]/.test(target) || /^[a-zA-Z]:/.test(target);
+  if (isPath) {
+    if (!fs.existsSync(target)) {
+      send('pc:message', `Could not find ${found.name} at: ${target}`);
+      return null;
+    }
+  } else if (!/^[A-Za-z0-9._ -]+\.exe$/i.test(target)) {
+    send('pc:message', `The entry for ${found.name} is not a valid .exe path or name.`);
+    return null;
+  }
+  return { type: 'open_app', appName: found.name, target, needsConfirm: true, confirmText: `Open ${found.name}?` };
+}
+
+async function runAction(action) {
+  const resolved = resolveAppAction(action);
+  if (!resolved) return;
+
+  if (resolved.needsConfirm) {
+    const id = confirmSeq++;
+    pendingConfirms.set(id, resolved);
+    send('pc:confirm', { id, text: resolved.confirmText });
+    return;
+  }
+  await executeAction(resolved);
 }
 
 ipcMain.handle('settings:get', () => {
@@ -418,9 +783,10 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const model = payload && typeof payload.model === 'string' ? payload.model.trim() : current.model;
   const language = payload && ['ar', 'fr', 'en'].includes(payload.language) ? payload.language : current.language;
   const personality = payload && typeof payload.personality === 'string' ? payload.personality : current.personality;
+  const appsText = payload && typeof payload.appsText === 'string' ? payload.appsText : current.appsText;
 
   try {
-    persistSettings({ provider, baseUrl, model, language, personality });
+    persistSettings({ provider, baseUrl, model, language, personality, appsText });
     if (payload && payload.removeKey) removeApiKey();
     if (payload && typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
       saveApiKey(payload.apiKey.trim());
@@ -433,6 +799,29 @@ ipcMain.handle('settings:save', (_event, payload) => {
 
 ipcMain.handle('chat:reset', () => {
   chatHistory = [];
+  return { ok: true };
+});
+
+ipcMain.handle('pc:keyword', async (_event, text) => {
+  const action = parseKeywordCommand(text);
+  if (!action) return { handled: false };
+  await runAction(action);
+  return { handled: true };
+});
+
+ipcMain.handle('pc:request', async (_event, rawAction) => {
+  const validated = validateAction(rawAction);
+  if (!validated) return { ok: false };
+  await runAction(validated);
+  return { ok: true };
+});
+
+ipcMain.handle('pc:confirm-respond', async (_event, id, ok) => {
+  const action = pendingConfirms.get(id);
+  pendingConfirms.delete(id);
+  if (!action) return { ok: false };
+  if (ok) await executeAction(action);
+  else send('pc:message', 'Cancelled.');
   return { ok: true };
 });
 
@@ -496,6 +885,9 @@ ipcMain.handle('chat:send', async (_event, text) => {
     }
 
     let full = '';
+    let streamed = false;
+    let holding = false;
+    let decided = false;
     const contentType = response.headers.get('content-type') || '';
 
     if (contentType.includes('text/event-stream') && response.body) {
@@ -529,7 +921,17 @@ ipcMain.handle('chat:send', async (_event, text) => {
             const piece = delta && typeof delta.content === 'string' ? delta.content : '';
             if (piece) {
               full += piece;
-              send('chat:chunk', piece);
+              if (!decided) {
+                const start = full.trimStart();
+                if (start.length > 0) {
+                  decided = true;
+                  holding = start.startsWith('{') || start.startsWith('`');
+                }
+              }
+              if (decided && !holding) {
+                send('chat:chunk', piece);
+                streamed = true;
+              }
             }
           } catch (error) {
             // Ignore malformed stream lines.
@@ -541,16 +943,25 @@ ipcMain.handle('chat:send', async (_event, text) => {
         const json = await response.json();
         const choice = json.choices && json.choices[0];
         const content = choice && choice.message && typeof choice.message.content === 'string' ? choice.message.content : '';
-        if (content) {
-          full = content;
-          send('chat:chunk', content);
-        }
+        full = content;
       } catch (error) {
         full = '';
       }
     }
 
     if (!full) return { ok: false, error: 'The AI server returned an empty reply.' };
+
+    const trimmed = full.trimStart();
+    if (trimmed.startsWith('{') || trimmed.startsWith('`')) {
+      const candidate = parseAiJson(full);
+      if (candidate && validateAction(candidate)) {
+        chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: full });
+        if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+        return { ok: true, action: candidate };
+      }
+    }
+
+    if (!streamed) send('chat:chunk', full);
 
     chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: full });
     if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
@@ -594,6 +1005,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.whenReady().then(() => {
+    app.setAppUserModelId('com.desktopcompanion.app');
     registerAppProtocol();
 
     session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
@@ -620,6 +1032,10 @@ if (!gotLock) {
     powerMonitor.on('resume', () => sendPaused(false));
   });
 
-  app.on('before-quit', () => stopDrag());
+  app.on('before-quit', () => {
+    stopDrag();
+    for (const handle of activeTimers) clearTimeout(handle);
+    activeTimers.clear();
+  });
   app.on('window-all-closed', () => app.quit());
 }

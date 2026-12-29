@@ -26,6 +26,7 @@ const languageEl = document.getElementById('language');
 const personalityEl = document.getElementById('personality');
 const saveSettingsButton = document.getElementById('saveSettings');
 const settingsStatusEl = document.getElementById('settingsStatus');
+const appsTextEl = document.getElementById('appsText');
 
 const PROVIDER_BASE_URLS = {
   ollama: 'http://localhost:11434/v1',
@@ -197,6 +198,7 @@ async function openSettings() {
     modelEl.value = settings.model;
     languageEl.value = settings.language;
     personalityEl.value = settings.personality;
+    appsTextEl.value = settings.appsText || '';
     apiKeyEl.value = '';
     apiKeyEl.placeholder = settings.provider === 'cloud' ? 'sk-...' : 'Not needed for local';
     keyHintEl.textContent = settings.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
@@ -216,6 +218,14 @@ async function sendChat() {
   chatInput.value = '';
   addMessage('user', text);
 
+  let keyword = null;
+  try {
+    keyword = await api.pcKeyword(text);
+  } catch (error) {
+    keyword = null;
+  }
+  if (keyword && keyword.handled) return;
+
   const bubble = addMessage('bot', '…');
   currentBotBubble = bubble;
   sending = true;
@@ -232,6 +242,17 @@ async function sendChat() {
   talking = false;
   sending = false;
   sendButton.disabled = false;
+
+  if (result && result.ok && result.action) {
+    bubble.remove();
+    currentBotBubble = null;
+    try {
+      await api.pcRequest(result.action);
+    } catch (error) {
+      // Ignore request errors.
+    }
+    return;
+  }
 
   if (result && result.ok) {
     if (bubble.textContent === '…') bubble.textContent = '';
@@ -284,6 +305,7 @@ saveSettingsButton.addEventListener('click', async () => {
     model: modelEl.value,
     language: languageEl.value,
     personality: personalityEl.value,
+    appsText: appsTextEl.value,
     apiKey: apiKeyEl.value
   };
   let result;
@@ -611,6 +633,69 @@ if (api && api.onChatChunk) {
     if (!talking && sending) talking = true;
     currentBotBubble.textContent += piece;
     messagesEl.scrollTop = messagesEl.scrollHeight;
+  });
+}
+
+if (api && api.onPcMessage) {
+  api.onPcMessage((text) => {
+    if (typeof text !== 'string' || !text) return;
+    if (!chatOpen) openChat();
+    addMessage('bot', text);
+  });
+}
+
+if (api && api.onPcConfirm) {
+  api.onPcConfirm((payload) => {
+    if (!payload) return;
+    if (!chatOpen) openChat();
+
+    const card = document.createElement('div');
+    card.className = 'msg bot confirm';
+    card.dir = 'auto';
+
+    const label = document.createElement('div');
+    label.textContent = String(payload.text || 'Confirm?');
+
+    const row = document.createElement('div');
+    row.className = 'confirm-row';
+
+    const yesButton = document.createElement('button');
+    yesButton.type = 'button';
+    yesButton.textContent = 'Confirm';
+
+    const noButton = document.createElement('button');
+    noButton.type = 'button';
+    noButton.textContent = 'Cancel';
+    noButton.className = 'secondary';
+
+    row.append(yesButton, noButton);
+    card.append(label, row);
+    messagesEl.appendChild(card);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    const finish = async (ok) => {
+      yesButton.disabled = true;
+      noButton.disabled = true;
+      row.remove();
+      const status = document.createElement('div');
+      status.className = 'confirm-status';
+      status.textContent = ok ? 'Confirmed' : 'Cancelled';
+      card.appendChild(status);
+      try {
+        await api.pcConfirm(payload.id, ok);
+      } catch (error) {
+        // Ignore confirm errors.
+      }
+    };
+
+    yesButton.addEventListener('click', () => finish(true));
+    noButton.addEventListener('click', () => finish(false));
+  });
+}
+
+if (api && api.onTimerDone) {
+  api.onTimerDone(() => {
+    waveUntil = elapsed + 1.7;
   });
 }
 

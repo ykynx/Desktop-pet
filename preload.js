@@ -13,5 +13,11 @@ contextBridge.exposeInMainWorld('companion', {
   saveSettings: (payload) => ipcRenderer.invoke('settings:save', payload),
   chatSend: (text) => ipcRenderer.invoke('chat:send', text),
   chatReset: () => ipcRenderer.invoke('chat:reset'),
-  onChatChunk: (callback) => ipcRenderer.on('chat:chunk', (_event, piece) => callback(piece))
+  onChatChunk: (callback) => ipcRenderer.on('chat:chunk', (_event, piece) => callback(piece)),
+  pcKeyword: (text) => ipcRenderer.invoke('pc:keyword', text),
+  pcRequest: (action) => ipcRenderer.invoke('pc:request', action),
+  pcConfirm: (id, ok) => ipcRenderer.invoke('pc:confirm-respond', id, ok),
+  onPcMessage: (callback) => ipcRenderer.on('pc:message', (_event, text) => callback(text)),
+  onPcConfirm: (callback) => ipcRenderer.on('pc:confirm', (_event, payload) => callback(payload)),
+  onTimerDone: (callback) => ipcRenderer.on('timer-done', (_event, info) => callback(info))
 });
