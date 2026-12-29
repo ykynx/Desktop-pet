@@ -1,0 +1,36 @@
+{
+  "name": "desktop-companion",
+  "productName": "Desktop Companion",
+  "version": "1.0.0",
+  "description": "3D anime desktop companion that stands above the Windows taskbar",
+  "author": "Desktop Companion",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "three": "latest",
+    "@pixiv/three-vrm": "latest"
+  },
+  "devDependencies": {
+    "electron": "latest",
+    "electron-builder": "latest"
+  },
+  "build": {
+    "appId": "com.desktopcompanion.app",
+    "productName": "Desktop Companion",
+    "artifactName": "DesktopCompanion-Setup-${version}.exe",
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
