@@ -16,18 +16,22 @@
     }
     #stage {
       position: fixed;
-      inset: 0;
-      width: 100%;
+      top: 0;
+      right: 0;
+      width: 420px;
       height: 100%;
       display: block;
       background: transparent;
     }
     #message {
       position: fixed;
-      left: 50%;
+      right: 0;
+      width: 420px;
+      left: auto;
       top: 50%;
-      transform: translate(-50%, -50%);
+      transform: translateY(-50%);
       max-width: 80%;
+      margin: 0 auto;
       padding: 12px 18px;
       border-radius: 12px;
       background: rgba(20, 20, 30, 0.75);
@@ -35,6 +39,132 @@
       font: 600 15px/1.5 system-ui, sans-serif;
       text-align: center;
       pointer-events: none;
+    }
+    #panel {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 340px;
+      height: 100%;
+      box-sizing: border-box;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: rgba(20, 20, 32, 0.92);
+      border-radius: 0 16px 16px 0;
+      color: #f2f2f8;
+      font: 14px/1.45 system-ui, sans-serif;
+    }
+    .hidden {
+      display: none !important;
+    }
+    #chatView, #settingsView {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+      min-height: 0;
+    }
+    #settingsView {
+      overflow-y: auto;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    header .spacer {
+      flex: 1;
+    }
+    button {
+      background: #3a6df0;
+      color: #ffffff;
+      border: 0;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button.icon {
+      background: transparent;
+      padding: 4px 8px;
+    }
+    #messages {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 4px;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .msg {
+      max-width: 88%;
+      padding: 8px 10px;
+      border-radius: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      text-align: start;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: #3a6df0;
+    }
+    .msg.bot {
+      align-self: flex-start;
+      background: #2a2a3e;
+    }
+    .msg.error {
+      background: #5a2330;
+      color: #ffd7de;
+    }
+    #chatForm {
+      display: flex;
+      align-items: flex-end;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    #chatInput {
+      flex: 1;
+      height: 56px;
+      resize: none;
+    }
+    input, select, textarea {
+      width: 100%;
+      box-sizing: border-box;
+      background: #15151f;
+      color: #f2f2f8;
+      border: 1px solid #3a3a52;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font: inherit;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: #b9b9cc;
+      flex: 0 0 auto;
+    }
+    .hint {
+      font-size: 12px;
+      color: #9f9fb5;
+      min-height: 16px;
+    }
+    #chatInput {
+      user-select: text;
+      -webkit-user-select: text;
     }
   </style>
   <script type="importmap">
@@ -50,6 +180,68 @@
 <body>
   <canvas id="stage"></canvas>
   <div id="message">Loading...</div>
+
+  <div id="panel" class="hidden">
+    <div id="chatView">
+      <header>
+        <strong>Chat</strong>
+        <span class="spacer"></span>
+        <button id="newChat" class="icon" type="button" title="New chat">New</button>
+        <button id="openSettings" class="icon" type="button" title="Settings">Settings</button>
+        <button id="closeChat" class="icon" type="button" title="Close">✕</button>
+      </header>
+      <div id="messages"></div>
+      <form id="chatForm">
+        <textarea id="chatInput" rows="2" placeholder="Type a message..."></textarea>
+        <button id="sendButton" type="submit">Send</button>
+      </form>
+    </div>
+
+    <div id="settingsView" class="hidden">
+      <header>
+        <strong>Settings</strong>
+        <span class="spacer"></span>
+        <button id="settingsBack" type="button">Back</button>
+      </header>
+
+      <label>Provider
+        <select id="provider">
+          <option value="ollama">Local - Ollama</option>
+          <option value="lmstudio">Local - LM Studio</option>
+          <option value="cloud">Cloud API (OpenAI-compatible)</option>
+        </select>
+      </label>
+
+      <label>Base URL
+        <input id="baseUrl" type="text" placeholder="http://localhost:11434/v1" />
+      </label>
+
+      <label>Model
+        <input id="model" type="text" placeholder="llama3.2" />
+      </label>
+
+      <label>API Key
+        <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" />
+      </label>
+      <div id="keyHint" class="hint"></div>
+
+      <label>Language
+        <select id="language">
+          <option value="ar">العربية</option>
+          <option value="fr">Français</option>
+          <option value="en">English</option>
+        </select>
+      </label>
+
+      <label>Personality
+        <textarea id="personality" rows="3" placeholder="Example: cheerful, teasing, loves coffee"></textarea>
+      </label>
+
+      <button id="saveSettings" type="button">Save</button>
+      <div id="settingsStatus" class="hint"></div>
+    </div>
+  </div>
+
   <script type="module" src="./renderer.js"></script>
 </body>
 </html>

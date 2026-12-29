@@ -6,13 +6,48 @@ const api = window.companion;
 const canvas = document.getElementById('stage');
 const messageEl = document.getElementById('message');
 
+const panelEl = document.getElementById('panel');
+const chatView = document.getElementById('chatView');
+const settingsView = document.getElementById('settingsView');
+const messagesEl = document.getElementById('messages');
+const chatForm = document.getElementById('chatForm');
+const chatInput = document.getElementById('chatInput');
+const sendButton = document.getElementById('sendButton');
+const openSettingsButton = document.getElementById('openSettings');
+const closeChatButton = document.getElementById('closeChat');
+const newChatButton = document.getElementById('newChat');
+const settingsBackButton = document.getElementById('settingsBack');
+const providerEl = document.getElementById('provider');
+const baseUrlEl = document.getElementById('baseUrl');
+const modelEl = document.getElementById('model');
+const apiKeyEl = document.getElementById('apiKey');
+const keyHintEl = document.getElementById('keyHint');
+const languageEl = document.getElementById('language');
+const personalityEl = document.getElementById('personality');
+const saveSettingsButton = document.getElementById('saveSettings');
+const settingsStatusEl = document.getElementById('settingsStatus');
+
+const PROVIDER_BASE_URLS = {
+  ollama: 'http://localhost:11434/v1',
+  lmstudio: 'http://localhost:1234/v1',
+  cloud: 'https://api.openai.com/v1'
+};
+const PROVIDER_MODELS = {
+  ollama: 'llama3.2',
+  lmstudio: '',
+  cloud: 'gpt-4o-mini'
+};
+
+const VIEW_WIDTH = canvas.clientWidth || 420;
+const VIEW_HEIGHT = canvas.clientHeight || 640;
+
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.setSize(VIEW_WIDTH, VIEW_HEIGHT, false);
 renderer.setClearColor(0x000000, 0);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(22, window.innerWidth / window.innerHeight, 0.05, 30);
+const camera = new THREE.PerspectiveCamera(22, VIEW_WIDTH / VIEW_HEIGHT, 0.05, 30);
 
 scene.add(new THREE.AmbientLight(0xffffff, 1.6));
 const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -51,6 +86,18 @@ let tiredWeight = 0;
 let waveWeight = 0;
 let happyWeight = 0;
 let waveUntil = 0;
+
+let chatOpen = false;
+let sending = false;
+let talking = false;
+let mouthWeight = 0;
+let currentBotBubble = null;
+
+let clickTimer = null;
+let pressScreenX = 0;
+let pressScreenY = 0;
+let pressTime = 0;
+let pressOnBody = false;
 
 let audioStream = null;
 let audioContext = null;
@@ -92,7 +139,7 @@ function showMessage(text) {
 }
 
 function frameCamera(topY) {
-  const aspect = window.innerWidth / window.innerHeight;
+  const aspect = VIEW_WIDTH / VIEW_HEIGHT;
   camera.aspect = aspect;
 
   const fov = THREE.MathUtils.degToRad(camera.fov);
@@ -103,6 +150,161 @@ function frameCamera(topY) {
   camera.lookAt(0, halfHeight * 0.98, 0);
   camera.updateProjectionMatrix();
 }
+
+function setRtl(language) {
+  const rtl = language === 'ar';
+  messagesEl.dir = rtl ? 'rtl' : 'ltr';
+  chatInput.dir = rtl ? 'rtl' : 'ltr';
+}
+
+function addMessage(role, text) {
+  const el = document.createElement('div');
+  el.className = `msg ${role}`;
+  el.dir = 'auto';
+  el.textContent = text;
+  messagesEl.appendChild(el);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  return el;
+}
+
+function openChat() {
+  if (chatOpen) {
+    chatInput.focus();
+    return;
+  }
+  chatOpen = true;
+  panelEl.classList.remove('hidden');
+  chatView.classList.remove('hidden');
+  settingsView.classList.add('hidden');
+  api.setChatOpen(true);
+  setTimeout(() => chatInput.focus(), 60);
+}
+
+function closeChat() {
+  if (!chatOpen) return;
+  chatOpen = false;
+  panelEl.classList.add('hidden');
+  api.setChatOpen(false);
+  if (document.activeElement === chatInput) chatInput.blur();
+}
+
+async function openSettings() {
+  if (!chatOpen) openChat();
+  try {
+    const settings = await api.getSettings();
+    providerEl.value = settings.provider;
+    baseUrlEl.value = settings.baseUrl;
+    modelEl.value = settings.model;
+    languageEl.value = settings.language;
+    personalityEl.value = settings.personality;
+    apiKeyEl.value = '';
+    apiKeyEl.placeholder = settings.provider === 'cloud' ? 'sk-...' : 'Not needed for local';
+    keyHintEl.textContent = settings.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
+  } catch (error) {
+    keyHintEl.textContent = 'Could not load settings.';
+  }
+  settingsStatusEl.textContent = '';
+  chatView.classList.add('hidden');
+  settingsView.classList.remove('hidden');
+}
+
+async function sendChat() {
+  if (sending) return;
+  const text = chatInput.value.trim();
+  if (!text) return;
+
+  chatInput.value = '';
+  addMessage('user', text);
+
+  const bubble = addMessage('bot', '…');
+  currentBotBubble = bubble;
+  sending = true;
+  talking = false;
+  sendButton.disabled = true;
+
+  let result;
+  try {
+    result = await api.chatSend(text);
+  } catch (error) {
+    result = { ok: false, error: 'Request failed.' };
+  }
+
+  talking = false;
+  sending = false;
+  sendButton.disabled = false;
+
+  if (result && result.ok) {
+    if (bubble.textContent === '…') bubble.textContent = '';
+  } else {
+    bubble.className = 'msg bot error';
+    bubble.textContent = (result && result.error) || 'Something went wrong.';
+  }
+  currentBotBubble = null;
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+chatForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendChat();
+});
+
+chatInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    sendChat();
+  }
+});
+
+closeChatButton.addEventListener('click', () => closeChat());
+openSettingsButton.addEventListener('click', () => openSettings());
+settingsBackButton.addEventListener('click', () => {
+  settingsView.classList.add('hidden');
+  chatView.classList.remove('hidden');
+});
+newChatButton.addEventListener('click', () => {
+  messagesEl.innerHTML = '';
+  if (api.chatReset) api.chatReset();
+  chatInput.focus();
+});
+
+providerEl.addEventListener('change', () => {
+  const provider = providerEl.value;
+  baseUrlEl.value = PROVIDER_BASE_URLS[provider] || '';
+  const previousModels = Object.values(PROVIDER_MODELS);
+  if (!modelEl.value || previousModels.includes(modelEl.value)) {
+    modelEl.value = PROVIDER_MODELS[provider] || '';
+  }
+  apiKeyEl.placeholder = provider === 'cloud' ? 'sk-...' : 'Not needed for local';
+});
+
+saveSettingsButton.addEventListener('click', async () => {
+  const payload = {
+    provider: providerEl.value,
+    baseUrl: baseUrlEl.value,
+    model: modelEl.value,
+    language: languageEl.value,
+    personality: personalityEl.value,
+    apiKey: apiKeyEl.value
+  };
+  let result;
+  try {
+    result = await api.saveSettings(payload);
+  } catch (error) {
+    result = { ok: false, error: 'Could not save settings.' };
+  }
+  if (!result || !result.ok) {
+    settingsStatusEl.textContent = (result && result.error) || 'Could not save settings.';
+    return;
+  }
+  apiKeyEl.value = '';
+  keyHintEl.textContent = result.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
+  settingsStatusEl.textContent = 'Saved.';
+  setRtl(languageEl.value);
+  setTimeout(() => {
+    settingsView.classList.add('hidden');
+    chatView.classList.remove('hidden');
+  }, 500);
+});
 
 async function startAudioWatch() {
   if (audioStream || audioStarting || !reactions.dance) return;
@@ -281,11 +483,30 @@ function updateHover() {
   setIgnore(!overBody);
 }
 
+function cancelPendingClick() {
+  if (clickTimer) {
+    clearTimeout(clickTimer);
+    clickTimer = null;
+  }
+}
+
 window.addEventListener('mousemove', (event) => {
-  pointerNdc.set(
-    (event.clientX / window.innerWidth) * 2 - 1,
-    -((event.clientY / window.innerHeight) * 2 - 1)
-  );
+  const rect = canvas.getBoundingClientRect();
+  const nx = THREE.MathUtils.clamp(((event.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
+  const ny = THREE.MathUtils.clamp(-(((event.clientY - rect.top) / rect.height) * 2 - 1), -1, 1);
+  pointerNdc.set(nx, ny);
+
+  const element = document.elementFromPoint(event.clientX, event.clientY);
+  const overPanel = !!(element && element.closest && element.closest('#panel'));
+  if (overPanel) {
+    if (!dragging) {
+      overBody = false;
+      document.body.style.cursor = 'default';
+      setIgnore(false);
+    }
+    return;
+  }
+
   updateHover();
 });
 
@@ -298,8 +519,17 @@ window.addEventListener('mouseleave', () => {
 
 window.addEventListener('mousedown', (event) => {
   if (event.button !== 0) return;
+  if (event.target && event.target.closest && event.target.closest('#panel')) return;
+
   ensureAudioWatch();
+  cancelPendingClick();
+
   if (dragging || !vrm || !overBody) return;
+
+  pressScreenX = event.screenX;
+  pressScreenY = event.screenY;
+  pressTime = performance.now();
+  pressOnBody = true;
   dragging = true;
   document.body.style.cursor = 'grabbing';
   api.dragStart();
@@ -310,10 +540,23 @@ window.addEventListener('mouseup', (event) => {
   dragging = false;
   document.body.style.cursor = overBody ? 'grab' : 'default';
   api.dragEnd();
+
+  if (pressOnBody) {
+    pressOnBody = false;
+    const moved = Math.hypot(event.screenX - pressScreenX, event.screenY - pressScreenY);
+    const held = performance.now() - pressTime;
+    if (moved < 5 && held < 400) {
+      clickTimer = setTimeout(() => {
+        clickTimer = null;
+        openChat();
+      }, 230);
+    }
+  }
 });
 
 window.addEventListener('dblclick', (event) => {
   if (event.button !== 0) return;
+  cancelPendingClick();
   ensureAudioWatch();
   if (!vrm || !overBody || !reactions.wave) return;
   waveUntil = elapsed + 1.7;
@@ -326,12 +569,6 @@ window.addEventListener('blur', () => {
 });
 
 window.addEventListener('contextmenu', (event) => event.preventDefault());
-
-window.addEventListener('resize', () => {
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-});
 
 if (api && api.onPaused) {
   api.onPaused((paused) => {
@@ -366,6 +603,25 @@ if (api && api.onReaction) {
   });
 }
 
+if (api && api.onChatChunk) {
+  api.onChatChunk((piece) => {
+    if (typeof piece !== 'string' || !piece) return;
+    if (!currentBotBubble) return;
+    if (currentBotBubble.textContent === '…') currentBotBubble.textContent = '';
+    if (!talking && sending) talking = true;
+    currentBotBubble.textContent += piece;
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  });
+}
+
+if (api && api.getSettings) {
+  api.getSettings()
+    .then((settings) => {
+      if (settings && settings.language) setRtl(settings.language);
+    })
+    .catch(() => {});
+}
+
 function setBlink(value) {
   const manager = vrm && vrm.expressionManager;
   if (!manager) return;
@@ -383,6 +639,16 @@ function setHappy(value) {
     manager.setValue('happy', value);
   } catch (error) {
     // The model has no happy expression.
+  }
+}
+
+function setMouth(value) {
+  const manager = vrm && vrm.expressionManager;
+  if (!manager) return;
+  try {
+    manager.setValue('aa', value);
+  } catch (error) {
+    // The model has no mouth expression.
   }
 }
 
@@ -412,6 +678,8 @@ function update(dt) {
   const waving = reactions.wave && elapsed < waveUntil;
   waveWeight += ((waving ? 1 : 0) - waveWeight) * Math.min(1, dt * (waving ? 12 : 5));
   happyWeight += ((waving ? 0.55 : 0) + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
+
+  mouthWeight += ((talking ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
 
   const s = sleepWeight;
   const t = tiredWeight;
@@ -501,6 +769,9 @@ function update(dt) {
   const eyesClosed = Math.max(s, t * 0.4);
   setBlink(Math.min(1, Math.max(blink, eyesClosed)));
   setHappy(Math.min(1, happyWeight));
+
+  const mouthWave = Math.max(0, Math.sin(elapsed * 17) * 0.6 + Math.sin(elapsed * 9.3) * 0.4);
+  setMouth(Math.min(1, mouthWeight * (0.15 + 0.65 * mouthWave)));
 
   applyOffset(bones.hips, hipsRx, hipsRy, hipsRz);
   if (bones.hips) {
