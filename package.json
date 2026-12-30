@@ -7,16 +7,16 @@
   "license": "MIT",
   "main": "main.js",
   "scripts": {
+    "postinstall": "node scripts/copy-vendor.js",
     "start": "electron .",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
-  "dependencies": {
-    "three": "0.186.0",
-    "@pixiv/three-vrm": "3.7.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "electron": "latest",
-    "electron-builder": "latest"
+    "electron-builder": "latest",
+    "three": "0.186.0",
+    "@pixiv/three-vrm": "3.7.0"
   },
   "build": {
     "appId": "com.desktopcompanion.app",
