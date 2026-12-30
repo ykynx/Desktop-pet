@@ -164,6 +164,8 @@ let sitUntil = 0;
 let sitAliveWeight = 0;
 let vrmaMixer = null;
 let vrmaTried = false;
+let baseRotationY = 0;
+let walkDirValue = 0;
 
 let chatOpen = false;
 let sending = false;
@@ -651,8 +653,10 @@ function loadCharacter(url) {
     if (isVrm0) {
       vrm.scene.rotation.y = Math.PI;
       xzSign = -1;
+      baseRotationY = Math.PI;
     } else {
       xzSign = 1;
+      baseRotationY = 0;
     }
 
     vrm.scene.traverse((object) => {
@@ -1330,6 +1334,7 @@ function update(dt) {
       const dir = Math.random() < 0.5 ? -1 : 1;
       const dx = dir * (70 + Math.random() * 170);
       const durationMs = Math.round(1800 + Math.abs(dx) * 12);
+      walkDirValue = dir;
       if (api.walkWindow) api.walkWindow({ dx, duration: durationMs });
       walkingUntil = elapsed + durationMs / 1000;
       nextAliveAt = walkingUntil + 15 + Math.random() * 25;
@@ -1481,6 +1486,8 @@ function update(dt) {
 
   const mouthWave = Math.max(0, Math.sin(elapsed * 17) * 0.6 + Math.sin(elapsed * 9.3) * 0.4);
   setMouth(Math.min(1, mouthWeight * (0.15 + 0.65 * mouthWave)));
+
+  vrm.scene.rotation.y = baseRotationY + walkDirValue * (Math.PI / 2) * walkWeight;
 
   if (vrmaMixer) {
     vrmaMixer.update(dt);
