@@ -1360,6 +1360,116 @@ ipcMain.on('window:hide', () => {
 
 ipcMain.on('app:quit', () => app.quit());
 
+let walkTimer = null;
+
+ipcMain.on('alive:walk', (_event, payload) => {
+  if (!mainWindow || mainWindow.isDestroyed() || !payload) return;
+  if (walkTimer) {
+    clearInterval(walkTimer);
+    walkTimer = null;
+  }
+  const dx = Number(payload.dx) || 0;
+  const duration = Math.max(800, Math.min(12000, Number(payload.duration) || 3000));
+  const startBounds = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(startBounds);
+  const area = display.workArea;
+  const minX = area.x;
+  const maxX = area.x + area.width - startBounds.width;
+  const targetX = Math.max(minX, Math.min(maxX, Math.round(startBounds.x + dx)));
+  if (targetX === startBounds.x) {
+    send('alive:walk-done');
+    return;
+  }
+  const startTime = Date.now();
+  walkTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      clearInterval(walkTimer);
+      walkTimer = null;
+      return;
+    }
+    const progress = Math.min(1, (Date.now() - startTime) / duration);
+    const x = Math.round(startBounds.x + (targetX - startBounds.x) * progress);
+    const bounds = mainWindow.getBounds();
+    mainWindow.setBounds({ x, y: bounds.y, width: bounds.width, height: bounds.height });
+    if (progress >= 1) {
+      clearInterval(walkTimer);
+      walkTimer = null;
+      send('alive:walk-done');
+    }
+  }, 16);
+});
+
+let dropTimer = null;
+
+ipcMain.on('window:drop', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (dropTimer) {
+    clearInterval(dropTimer);
+    dropTimer = null;
+  }
+  const startBounds = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(startBounds);
+  const area = display.workArea;
+  const targetY = area.y + area.height - startBounds.height;
+  if (startBounds.y >= targetY - 2) return;
+  const distance = targetY - startBounds.y;
+  const duration = Math.max(160, Math.min(450, Math.sqrt(distance) * 18));
+  const startTime = Date.now();
+  dropTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      clearInterval(dropTimer);
+      dropTimer = null;
+      return;
+    }
+    const progress = Math.min(1, (Date.now() - startTime) / duration);
+    const y = Math.round(startBounds.y + distance * progress * progress);
+    const bounds = mainWindow.getBounds();
+    mainWindow.setBounds({ x: bounds.x, y, width: bounds.width, height: bounds.height });
+    if (progress >= 1) {
+      clearInterval(dropTimer);
+      dropTimer = null;
+    }
+  }, 16);
+});
+
+ipcMain.handle('animations:list', () => {
+  try {
+    const folder = path.join(__dirname, 'assets', 'animations');
+    if (!fs.existsSync(folder)) return [];
+    return fs.readdirSync(folder).filter((name) => name.toLowerCase().endsWith('.vrma')).sort();
+  } catch (error) {
+    return [];
+  }
+});
+
+let cursorTimer = null;
+let lastCursorSent = '';
+
+function startCursorWatch() {
+  if (cursorTimer) return;
+  cursorTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+    try {
+      const bounds = mainWindow.getBounds();
+      const cursor = screen.getCursorScreenPoint();
+      const viewWidth = Math.round(VIEW_WIDTH * uiScale);
+      const viewHeight = Math.round(VIEW_HEIGHT * uiScale);
+      const left = bounds.x + bounds.width - viewWidth;
+      let nx = ((cursor.x - left) / viewWidth) * 2 - 1;
+      let ny = -(((cursor.y - bounds.y) / viewHeight) * 2 - 1);
+      nx = Math.max(-1, Math.min(1, nx));
+      ny = Math.max(-1, Math.min(1, ny));
+      const key = `${nx.toFixed(2)},${ny.toFixed(2)}`;
+      if (key !== lastCursorSent) {
+        lastCursorSent = key;
+        send('global-pointer', { x: nx, y: ny });
+      }
+    } catch (error) {
+      // Ignore cursor errors.
+    }
+  }, 100);
+}
+
 ipcMain.on('chat:window', (_event, open) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   chatPanelOpen = Boolean(open);
@@ -1414,6 +1524,7 @@ if (!gotLock) {
     startIdleWatch();
     startCpuWatch();
     startFullscreenWatch();
+    startCursorWatch();
 
     if (!startupSettings.welcomed) {
       createWelcomeWindow();
@@ -1442,6 +1553,9 @@ if (!gotLock) {
     for (const handle of activeTimers) clearTimeout(handle);
     activeTimers.clear();
     if (fullscreenTimer) clearInterval(fullscreenTimer);
+    if (cursorTimer) clearInterval(cursorTimer);
+    if (walkTimer) clearInterval(walkTimer);
+    if (dropTimer) clearInterval(dropTimer);
   });
   app.on('window-all-closed', () => app.quit());
 }

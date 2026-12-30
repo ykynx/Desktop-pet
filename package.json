@@ -16,7 +16,8 @@
     "electron": "latest",
     "electron-builder": "latest",
     "three": "0.186.0",
-    "@pixiv/three-vrm": "3.7.0"
+    "@pixiv/three-vrm": "3.7.0",
+    "@pixiv/three-vrm-animation": "3.7.0"
   },
   "build": {
     "appId": "com.desktopcompanion.app",

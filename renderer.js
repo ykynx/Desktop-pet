@@ -141,6 +141,22 @@ let gestureUntil = 0;
 let gestureKind = 0;
 let gestureWeight = 0;
 
+const screenPointer = new THREE.Vector2(0, 0);
+let overHead = false;
+let strokeLastX = 0;
+let strokeLastTime = 0;
+let strokeDir = 0;
+let strokeCount = 0;
+let strokeCooldownUntil = 0;
+let dragWeight = 0;
+let nextAliveAt = 18 + Math.random() * 20;
+let walkingUntil = 0;
+let walkWeight = 0;
+let sitUntil = 0;
+let sitAliveWeight = 0;
+let vrmaMixer = null;
+let vrmaTried = false;
+
 let chatOpen = false;
 let sending = false;
 let talking = false;
@@ -587,6 +603,10 @@ function loadCharacter(url) {
 
   messageEl.style.display = 'block';
   messageEl.textContent = 'Loading...';
+  vrmaMixer = null;
+  vrmaTried = false;
+  walkingUntil = 0;
+  sitUntil = 0;
 
   loader.load(
     url,
@@ -654,6 +674,7 @@ function loadCharacter(url) {
     }
 
     messageEl.style.display = 'none';
+    setupVrma();
     } catch (error) {
       showMessage(`Load error: ${error && error.message ? error.message : String(error)}`);
     }
@@ -666,6 +687,43 @@ function loadCharacter(url) {
   );
 }
 
+async function setupVrma() {
+  if (vrmaTried || !vrm || !api.getAnimations) return;
+  vrmaTried = true;
+  let names = [];
+  try {
+    names = await api.getAnimations();
+  } catch (error) {
+    names = [];
+  }
+  if (!Array.isArray(names) || names.length === 0) return;
+  try {
+    const animationModule = await import('@pixiv/three-vrm-animation');
+    const animLoader = new GLTFLoader();
+    animLoader.register((parser) => new animationModule.VRMAnimationLoaderPlugin(parser));
+    animLoader.load(
+      `./assets/animations/${encodeURIComponent(names[0])}`,
+      (gltf) => {
+        try {
+          const list = gltf.userData.vrmAnimations;
+          if (!list || !list[0] || !vrm) return;
+          const clip = animationModule.createVRMAnimationClip(list[0], vrm);
+          vrmaMixer = new THREE.AnimationMixer(vrm.scene);
+          vrmaMixer.clipAction(clip).play();
+        } catch (error) {
+          vrmaMixer = null;
+        }
+      },
+      undefined,
+      () => {
+        vrmaMixer = null;
+      }
+    );
+  } catch (error) {
+    vrmaMixer = null;
+  }
+}
+
 function updateHover() {
   if (dragging) return;
   if (!vrm) {
@@ -676,6 +734,7 @@ function updateHover() {
   raycaster.setFromCamera(pointerNdc, camera);
   const hits = raycaster.intersectObject(vrm.scene, true);
   overBody = hits.length > 0;
+  overHead = hits.length > 0 && hits[0].point.y > headWorldY - 0.15;
   document.body.style.cursor = overBody ? 'grab' : 'default';
   setIgnore(!overBody);
 }
@@ -705,6 +764,29 @@ window.addEventListener('mousemove', (event) => {
   }
 
   updateHover();
+
+  if (!dragging && overHead && vrm) {
+    const now = performance.now();
+    const dx = event.clientX - strokeLastX;
+    if (Math.abs(dx) > 2 && now - strokeLastTime < 500) {
+      const dir = Math.sign(dx);
+      if (strokeDir !== 0 && dir !== strokeDir) strokeCount++;
+      strokeDir = dir;
+      if (strokeCount >= 2 && now > strokeCooldownUntil) {
+        happyUntil = elapsed + 3;
+        strokeCooldownUntil = now + 2500;
+        strokeCount = 0;
+        strokeDir = 0;
+      }
+    }
+    strokeLastX = event.clientX;
+    strokeLastTime = now;
+  } else {
+    strokeCount = 0;
+    strokeDir = 0;
+    strokeLastX = event.clientX;
+    strokeLastTime = performance.now();
+  }
 });
 
 window.addEventListener('mouseleave', () => {
@@ -737,6 +819,7 @@ window.addEventListener('mouseup', (event) => {
   dragging = false;
   document.body.style.cursor = overBody ? 'grab' : 'default';
   api.dragEnd();
+  if (api.dropWindow) api.dropWindow();
 
   if (pressOnBody) {
     pressOnBody = false;
@@ -1020,6 +1103,20 @@ if (api && api.onTimerDone) {
   });
 }
 
+if (api && api.onGlobalPointer) {
+  api.onGlobalPointer((value) => {
+    if (value && Number.isFinite(value.x) && Number.isFinite(value.y)) {
+      screenPointer.set(value.x, value.y);
+    }
+  });
+}
+
+if (api && api.onWalkDone) {
+  api.onWalkDone(() => {
+    if (walkingUntil > elapsed) walkingUntil = elapsed;
+  });
+}
+
 if (api && api.onScale) {
   api.onScale((scale) => applyScale(scale));
 }
@@ -1101,7 +1198,7 @@ let blinkStartTime = -1;
 function update(dt) {
   elapsed += dt;
 
-  smoothPointer.lerp(pointerNdc, 1 - Math.exp(-dt * 10));
+  smoothPointer.lerp(screenPointer, 1 - Math.exp(-dt * 10));
   const p = smoothPointer;
 
   updateAudio(dt);
@@ -1122,7 +1219,27 @@ function update(dt) {
 
   mouthWeight += (((talking || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
 
-  const s = sleepWeight;
+  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !vrmaMixer;
+  if (elapsed >= nextAliveAt && calmAlive) {
+    if (Math.random() < 0.55) {
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      const dx = dir * (70 + Math.random() * 170);
+      const durationMs = Math.round(1800 + Math.abs(dx) * 12);
+      if (api.walkWindow) api.walkWindow({ dx, duration: durationMs });
+      walkingUntil = elapsed + durationMs / 1000;
+      nextAliveAt = walkingUntil + 15 + Math.random() * 25;
+    } else {
+      sitUntil = elapsed + 7;
+      nextAliveAt = sitUntil + 20 + Math.random() * 25;
+    }
+  }
+  const walkActive = elapsed < walkingUntil;
+  walkWeight += ((walkActive ? 1 : 0) - walkWeight) * Math.min(1, dt * 5);
+  dragWeight += ((dragging ? 1 : 0) - dragWeight) * Math.min(1, dt * 10);
+  const sitAliveTarget = !walkActive && elapsed < sitUntil && dragWeight < 0.3 ? 1 : 0;
+  sitAliveWeight += (sitAliveTarget - sitAliveWeight) * Math.min(1, dt * 2.2);
+
+  const s = Math.max(sleepWeight, sitAliveWeight);
   const t = tiredWeight;
   const d = danceWeight;
   const w = waveWeight;
@@ -1216,6 +1333,28 @@ function update(dt) {
     }
   }
 
+  if (walkWeight > 0.001 && s < 0.5) {
+    const walkPhase = elapsed * 9;
+    const swing = Math.sin(walkPhase);
+    lulRx += (-0.05 + 0.5 * swing) * walkWeight;
+    rulRx += (-0.05 - 0.5 * swing) * walkWeight;
+    lllRx += (0.15 + 0.3 * Math.max(0, Math.sin(walkPhase + Math.PI / 2))) * walkWeight;
+    rllRx += (0.15 + 0.3 * Math.max(0, Math.sin(walkPhase + Math.PI / 2 + Math.PI))) * walkWeight;
+    luaRx += -0.35 * swing * walkWeight;
+    ruaRx += 0.35 * swing * walkWeight;
+    hipsDrop += -0.02 * Math.abs(swing) * walkWeight;
+  }
+
+  if (dragWeight > 0.001) {
+    const swing = Math.sin(elapsed * 8);
+    lulRx += (0.35 + 0.45 * swing) * dragWeight;
+    rulRx += (0.35 - 0.45 * swing) * dragWeight;
+    lllRx += (0.45 + 0.2 * Math.sin(elapsed * 8 + 1)) * dragWeight;
+    rllRx += (0.45 + 0.2 * Math.sin(elapsed * 8 + 1)) * dragWeight;
+    luaRz += 0.5 * dragWeight;
+    ruaRz += -0.5 * dragWeight;
+  }
+
   lookTarget.position.set(p.x * 2.2, headWorldY + p.y * 1.4, 1.6);
 
   let blink = 0;
@@ -1231,13 +1370,16 @@ function update(dt) {
       blink = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
     }
   }
-  const eyesClosed = Math.max(s, t * 0.4);
+  const eyesClosed = Math.max(sleepWeight, t * 0.4);
   setBlink(Math.min(1, Math.max(blink, eyesClosed)));
   setHappy(Math.min(1, happyWeight));
 
   const mouthWave = Math.max(0, Math.sin(elapsed * 17) * 0.6 + Math.sin(elapsed * 9.3) * 0.4);
   setMouth(Math.min(1, mouthWeight * (0.15 + 0.65 * mouthWave)));
 
+  if (vrmaMixer) {
+    vrmaMixer.update(dt);
+  } else {
   applyOffset(bones.hips, hipsRx, hipsRy, hipsRz);
   if (bones.hips) {
     bones.hips.position.copy(hipsRestPosition);
@@ -1255,6 +1397,7 @@ function update(dt) {
   applyOffset(bones.leftLowerLeg, lllRx, 0, 0);
   applyOffset(bones.rightUpperLeg, rulRx, rulRy, rulRz);
   applyOffset(bones.rightLowerLeg, rllRx, 0, 0);
+  }
 
   vrm.update(dt);
 }
