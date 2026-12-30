@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerMonitor, protocol, screen, session, desktopCapturer, safeStorage, shell, Notification, dialog } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -244,10 +245,85 @@ function buildTrayMenu() {
     },
     { type: 'separator' },
     {
+      label: 'Check for updates',
+      click: () => checkForUpdates(true)
+    },
+    { type: 'separator' },
+    {
       label: 'Exit',
       click: () => app.quit()
     }
   ]);
+}
+
+let manualUpdateCheck = false;
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = false;
+
+  autoUpdater.on('update-not-available', () => {
+    if (!manualUpdateCheck) return;
+    manualUpdateCheck = false;
+    dialog.showMessageBox({
+      type: 'info',
+      title: 'Desktop Companion',
+      message: 'You are up to date.',
+      detail: `Current version: ${app.getVersion()}`
+    });
+  });
+
+  autoUpdater.on('update-downloaded', async (info) => {
+    manualUpdateCheck = false;
+    const version = info && info.version ? info.version : 'new';
+    const result = await dialog.showMessageBox({
+      type: 'question',
+      buttons: ['Install now', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+      title: 'Desktop Companion update',
+      message: `Update ${version} is ready to install.`,
+      detail: 'Install now and restart the app?'
+    });
+    if (result.response === 0) {
+      setImmediate(() => autoUpdater.quitAndInstall());
+    }
+  });
+
+  autoUpdater.on('error', (error) => {
+    if (!manualUpdateCheck) return;
+    manualUpdateCheck = false;
+    dialog.showMessageBox({
+      type: 'warning',
+      title: 'Desktop Companion',
+      message: 'Could not check for updates.',
+      detail: error && error.message ? error.message : String(error)
+    });
+  });
+}
+
+function checkForUpdates(manual) {
+  if (!app.isPackaged) {
+    dialog.showMessageBox({
+      type: 'info',
+      title: 'Desktop Companion',
+      message: 'Auto updates work in the installed app.',
+      detail: 'This is a development copy.'
+    });
+    return;
+  }
+  manualUpdateCheck = Boolean(manual);
+  autoUpdater.checkForUpdates().catch((error) => {
+    if (!manualUpdateCheck) return;
+    manualUpdateCheck = false;
+    dialog.showMessageBox({
+      type: 'warning',
+      title: 'Desktop Companion',
+      message: 'Could not check for updates.',
+      detail: error && error.message ? error.message : String(error)
+    });
+  });
 }
 
 function refreshTrayMenu() {
@@ -1693,6 +1769,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.desktopcompanion.app');
     registerAppProtocol();
+    setupAutoUpdater();
 
     const startupSettings = loadSettings();
     uiScale = startupSettings.scale;

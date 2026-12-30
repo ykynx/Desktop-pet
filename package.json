@@ -11,7 +11,9 @@
     "start": "electron .",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
-  "dependencies": {},
+  "dependencies": {
+    "electron-updater": "latest"
+  },
   "devDependencies": {
     "electron": "latest",
     "electron-builder": "latest",
@@ -23,6 +25,13 @@
     "appId": "com.desktopcompanion.app",
     "productName": "Desktop Companion",
     "artifactName": "DesktopCompanion-Setup-${version}.exe",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ykynx",
+        "repo": "Desktop-pet"
+      }
+    ],
     "win": {
       "target": "nsis"
     },
