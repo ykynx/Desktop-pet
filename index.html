@@ -290,6 +290,15 @@
         </select>
       </label>
 
+      <label class="row-label">
+        <input id="voiceEnabled" type="checkbox" checked />
+        Read replies aloud
+      </label>
+      <label>Voice volume
+        <input id="voiceVolume" type="range" min="0" max="1" step="0.05" value="1" />
+        <span id="voiceVolumeValue" class="hint">100%</span>
+      </label>
+
       <label>Personality
         <textarea id="personality" rows="3" placeholder="Example: cheerful, teasing, loves coffee"></textarea>
       </label>

@@ -41,6 +41,9 @@ const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
 const vrmNameEl = document.getElementById('vrmName');
 const chooseVrmButton = document.getElementById('chooseVrmButton');
+const voiceEnabledEl = document.getElementById('voiceEnabled');
+const voiceVolumeEl = document.getElementById('voiceVolume');
+const voiceVolumeValueEl = document.getElementById('voiceVolumeValue');
 
 const PROVIDER_BASE_URLS = {
   chatgpt: 'https://api.openai.com/v1',
@@ -132,6 +135,9 @@ let sending = false;
 let talking = false;
 let mouthWeight = 0;
 let currentBotBubble = null;
+let language = 'ar';
+let voiceEnabled = true;
+let voiceVolume = 1;
 
 let clickTimer = null;
 let pressScreenX = 0;
@@ -199,10 +205,29 @@ function frameCamera(topY) {
   camera.updateProjectionMatrix();
 }
 
-function setRtl(language) {
+function setRtl(lang) {
+  language = lang === 'ar' ? 'ar' : lang === 'fr' ? 'fr' : lang;
   const rtl = language === 'ar';
   messagesEl.dir = rtl ? 'rtl' : 'ltr';
   chatInput.dir = rtl ? 'rtl' : 'ltr';
+}
+
+function speakReply(text) {
+  if (!voiceEnabled || !text) return;
+  if (!('speechSynthesis' in window)) return;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 500));
+    utterance.lang = language === 'ar' ? 'ar-SA' : language === 'fr' ? 'fr-FR' : 'en-US';
+    utterance.volume = voiceVolume;
+    const voices = synth.getVoices();
+    const match = voices.find((voice) => voice && voice.lang && voice.lang.toLowerCase().startsWith(language));
+    if (match) utterance.voice = match;
+    synth.speak(utterance);
+  } catch (error) {
+    // Speech synthesis unavailable.
+  }
 }
 
 function addMessage(role, text) {
@@ -256,6 +281,11 @@ async function openSettings() {
     apiKeyEl.value = '';
     keyStatus = settings.keyStatus || {};
     updateKeyHint(settings.provider);
+    voiceEnabled = settings.voiceEnabled !== false;
+    voiceVolume = Number.isFinite(settings.voiceVolume) ? settings.voiceVolume : 1;
+    voiceEnabledEl.checked = voiceEnabled;
+    voiceVolumeEl.value = String(voiceVolume);
+    voiceVolumeValueEl.textContent = `${Math.round(voiceVolume * 100)}%`;
   } catch (error) {
     keyHintEl.textContent = 'Could not load settings.';
   }
@@ -317,6 +347,7 @@ async function sendChat() {
 
   if (result && result.ok) {
     if (bubble.textContent === '…') bubble.textContent = '';
+    if (bubble.textContent) speakReply(bubble.textContent);
   } else {
     bubble.className = 'msg bot error';
     bubble.textContent = (result && result.error) || 'Something went wrong.';
@@ -364,6 +395,10 @@ scaleSliderEl.addEventListener('input', () => {
   scaleValueEl.textContent = `${Math.round(parseFloat(scaleSliderEl.value) * 100)}%`;
 });
 
+voiceVolumeEl.addEventListener('input', () => {
+  voiceVolumeValueEl.textContent = `${Math.round(parseFloat(voiceVolumeEl.value) * 100)}%`;
+});
+
 chooseVrmButton.addEventListener('click', async () => {
   if (!api.chooseVrm) return;
   chooseVrmButton.disabled = true;
@@ -388,6 +423,8 @@ saveSettingsButton.addEventListener('click', async () => {
     appsText: appsTextEl.value,
     scale: parseFloat(scaleSliderEl.value),
     startWithWindows: startWithWindowsEl.checked,
+    voiceEnabled: voiceEnabledEl.checked,
+    voiceVolume: parseFloat(voiceVolumeEl.value),
     apiKey: apiKeyEl.value
   };
   let result;
@@ -404,6 +441,8 @@ saveSettingsButton.addEventListener('click', async () => {
   if (result.keyStatus) keyStatus = result.keyStatus;
   updateKeyHint(providerEl.value);
   settingsStatusEl.textContent = 'Saved.';
+  voiceEnabled = voiceEnabledEl.checked;
+  voiceVolume = parseFloat(voiceVolumeEl.value);
   setRtl(languageEl.value);
   setTimeout(() => {
     settingsView.classList.add('hidden');
@@ -829,7 +868,11 @@ let settingsLoaded = false;
 function startWithSettings(settings) {
   if (settingsLoaded) return;
   settingsLoaded = true;
-  if (settings && settings.language) setRtl(settings.language);
+  if (settings) {
+    if (settings.language) setRtl(settings.language);
+    voiceEnabled = settings.voiceEnabled !== false;
+    voiceVolume = Number.isFinite(settings.voiceVolume) ? settings.voiceVolume : 1;
+  }
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
   loadCharacter(settings && settings.hasCustomVrm ? './user-character.vrm' : './assets/character.vrm');
 }
@@ -903,7 +946,7 @@ function update(dt) {
   waveWeight += ((waving ? 1 : 0) - waveWeight) * Math.min(1, dt * (waving ? 12 : 5));
   happyWeight += ((waving ? 0.55 : 0) + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
 
-  mouthWeight += ((talking ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
+  mouthWeight += (((talking || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
 
   const s = sleepWeight;
   const t = tiredWeight;
