@@ -315,6 +315,32 @@
     </div>
   </div>
 
-  <script type="module" src="./renderer.js"></script>
+  <script type="module">
+    const box = document.getElementById('message');
+    const show = (text) => {
+      box.style.display = 'block';
+      box.textContent = text;
+    };
+    const check = async (label, specifier) => {
+      try {
+        await import(specifier);
+      } catch (error) {
+        show(`Error loading ${label}: ${error && error.message ? error.message : String(error)}`);
+        throw error;
+      }
+    };
+    try {
+      await check('three', 'three');
+      await check('GLTFLoader', 'three/addons/loaders/GLTFLoader.js');
+      await check('three-vrm', '@pixiv/three-vrm');
+      try {
+        await import('./renderer.js');
+      } catch (error) {
+        show(`Error in renderer: ${error && error.message ? error.message : String(error)}`);
+      }
+    } catch (error) {
+      console.error(error);
+    }
+  </script>
 </body>
 </html>

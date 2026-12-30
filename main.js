@@ -103,6 +103,7 @@ function registerAppProtocol() {
       const url = new URL(request.url);
       let relativePath = decodeURIComponent(url.pathname);
       if (relativePath === '/' || relativePath === '') relativePath = '/index.html';
+      writeLog(`GET ${relativePath}`);
 
       if (relativePath === '/user-character.vrm') {
         const vrmPath = loadSettings().vrmPath;
@@ -122,6 +123,7 @@ function registerAppProtocol() {
       const mime = MIME_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
       return new Response(data, { headers: { 'content-type': mime } });
     } catch (error) {
+      writeLog(`404 ${request.url} ${error && error.message ? error.message : ''}`);
       return new Response('Not found', { status: 404 });
     }
   });
@@ -130,6 +132,14 @@ function registerAppProtocol() {
 function send(channel, value) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, value);
+  }
+}
+
+function writeLog(line) {
+  try {
+    fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-console.log'), `[${new Date().toISOString()}] ${line}\n`);
+  } catch (error) {
+    // Ignore logging errors.
   }
 }
 
@@ -351,8 +361,7 @@ function createWindow() {
         message = args[1];
       }
       if (message) {
-        const line = `[${new Date().toISOString()}] ${message}\n`;
-        fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-console.log'), line);
+        writeLog(`console: ${message}`);
       }
     } catch (error) {
       // Ignore logging errors.
