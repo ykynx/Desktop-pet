@@ -1483,6 +1483,111 @@ ipcMain.handle('piper:speak', async (_event, payload) => {
   return synthesizePiper(payload.text, payload.voicePath, Number(payload.rate) || 1);
 });
 
+const PIPER_VOICES = {
+  ar: { name: 'ar_JO-kareem-medium', url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium' },
+  fr: { name: 'fr_FR-siwis-medium', url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium' },
+  en: { name: 'en_US-amy-medium', url: 'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium' }
+};
+
+async function findPiperZipUrl() {
+  const repos = [
+    'https://api.github.com/repos/OHF-Voice/piper1-gpl/releases/latest',
+    'https://api.github.com/repos/rhasspy/piper/releases/latest'
+  ];
+  for (const api of repos) {
+    try {
+      const response = await fetch(api, { headers: { 'User-Agent': 'DesktopCompanion' } });
+      if (!response.ok) continue;
+      const json = await response.json();
+      const assets = Array.isArray(json.assets) ? json.assets : [];
+      const asset = assets.find((item) => /windows/i.test(item.name) && /(amd64|x64)/i.test(item.name) && item.name.toLowerCase().endsWith('.zip'))
+        || assets.find((item) => /piper_windows_amd64\.zip$/i.test(item.name));
+      if (asset && asset.browser_download_url) return asset.browser_download_url;
+    } catch (error) {
+      // Try the next repository.
+    }
+  }
+  return '';
+}
+
+async function downloadBuffer(url) {
+  const response = await fetch(url, { headers: { 'User-Agent': 'DesktopCompanion' }, redirect: 'follow' });
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+function findFileRecursive(dir, fileName, maxDepth) {
+  const visit = (current, depth) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      return null;
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.toLowerCase() === fileName.toLowerCase()) {
+        return path.join(current, entry.name);
+      }
+    }
+    if (depth <= 0) return null;
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        const found = visit(path.join(current, entry.name), depth - 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return visit(dir, maxDepth);
+}
+
+ipcMain.handle('piper:auto-install', async (_event, lang) => {
+  const progress = (text) => send('piper:progress', { text });
+  try {
+    let exe = piperExePath();
+    let dir = loadSettings().piperDir;
+    if (!exe) {
+      progress('Finding the Piper download...');
+      const zipUrl = await findPiperZipUrl();
+      if (!zipUrl) return { ok: false, error: 'Could not find the Piper download. Check your internet connection.' };
+      progress('Downloading Piper (about 25 MB)...');
+      const zipBuffer = await downloadBuffer(zipUrl);
+      const baseDir = path.join(app.getPath('userData'), 'piper');
+      fs.mkdirSync(baseDir, { recursive: true });
+      const zipPath = path.join(baseDir, 'piper.zip');
+      fs.writeFileSync(zipPath, zipBuffer);
+      progress('Extracting Piper...');
+      const safeZip = zipPath.replace(/'/g, "''");
+      const safeDir = baseDir.replace(/'/g, "''");
+      const extracted = await runPowerShell(`Expand-Archive -LiteralPath '${safeZip}' -DestinationPath '${safeDir}' -Force`);
+      const found = findFileRecursive(baseDir, 'piper.exe', 4);
+      if (!found) {
+        return { ok: false, error: extracted ? 'piper.exe was not found after extracting.' : 'Could not extract Piper.' };
+      }
+      dir = path.dirname(found);
+      const settingsNow = loadSettings();
+      persistSettings({ ...settingsNow, piperDir: dir });
+      exe = found;
+    }
+
+    const voice = PIPER_VOICES[lang] || PIPER_VOICES.en;
+    const voicesDir = path.join(app.getPath('userData'), 'piper-voices');
+    fs.mkdirSync(voicesDir, { recursive: true });
+    const voicePath = path.join(voicesDir, `${voice.name}.onnx`);
+    if (!fs.existsSync(voicePath) || !fs.existsSync(`${voicePath}.json`)) {
+      progress(`Downloading voice ${voice.name} (about 60 MB)...`);
+      const onnx = await downloadBuffer(`${voice.url}.onnx`);
+      fs.writeFileSync(voicePath, onnx);
+      const json = await downloadBuffer(`${voice.url}.onnx.json`);
+      fs.writeFileSync(`${voicePath}.json`, json);
+    }
+    progress('Piper is ready.');
+    return { ok: true, piperDir: dir, voicePath, voiceName: voice.name };
+  } catch (error) {
+    return { ok: false, error: error.message || 'Piper install failed.' };
+  }
+});
+
 ipcMain.handle('pc:keyword', async (_event, text) => {
   const action = parseKeywordCommand(text);
   if (!action) return { handled: false };

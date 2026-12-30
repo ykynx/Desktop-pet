@@ -58,6 +58,7 @@ const piperStatusEl = document.getElementById('piperStatus');
 const piperDirButton = document.getElementById('piperDirButton');
 const piperVoiceButton = document.getElementById('piperVoiceButton');
 const piperVoiceNameEl = document.getElementById('piperVoiceName');
+const piperAutoButton = document.getElementById('piperAutoButton');
 const morningGreetingEl = document.getElementById('morningGreeting');
 const waterRemindersEl = document.getElementById('waterReminders');
 const breakRemindersEl = document.getElementById('breakReminders');
@@ -739,6 +740,33 @@ if (voiceEngineEl) {
       piperVoiceNameEl.textContent = result.error;
     }
   });
+  piperAutoButton.addEventListener('click', async () => {
+    piperAutoButton.disabled = true;
+    piperStatusEl.textContent = 'Starting...';
+    let result = null;
+    try {
+      result = await api.piperAutoInstall(languageEl.value);
+    } catch (error) {
+      result = { ok: false, error: error && error.message ? error.message : 'Install failed.' };
+    }
+    piperAutoButton.disabled = false;
+    if (result && result.ok) {
+      currentPiperVoicePath = result.voicePath;
+      voiceEngineEl.value = 'piper';
+      await updatePiperUi();
+      piperStatusEl.textContent = `Piper is ready with voice ${result.voiceName}. Press Save to keep it.`;
+      settingsStatusEl.textContent = 'Piper ready. Press Save.';
+    } else {
+      piperStatusEl.textContent = (result && result.error) || 'Piper install failed.';
+    }
+  });
+  if (api.onPiperProgress) {
+    api.onPiperProgress((payload) => {
+      if (payload && typeof payload.text === 'string') {
+        piperStatusEl.textContent = payload.text;
+      }
+    });
+  }
 }
 
 if ('speechSynthesis' in window) {

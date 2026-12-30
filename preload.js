@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('companion', {
   piperChooseDir: () => ipcRenderer.invoke('piper:choose-dir'),
   piperChooseVoice: () => ipcRenderer.invoke('piper:choose-voice'),
   piperSpeak: (payload) => ipcRenderer.invoke('piper:speak', payload),
+  piperAutoInstall: (lang) => ipcRenderer.invoke('piper:auto-install', lang),
+  onPiperProgress: (callback) => ipcRenderer.on('piper:progress', (_event, payload) => callback(payload)),
   onChatChunk: (callback) => ipcRenderer.on('chat:chunk', (_event, piece) => callback(piece)),
   pcKeyword: (text) => ipcRenderer.invoke('pc:keyword', text),
   pcRequest: (action) => ipcRenderer.invoke('pc:request', action),

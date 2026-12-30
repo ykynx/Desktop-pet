@@ -68,12 +68,11 @@ Please share only character models you have the right to share. VRoid Studio let
 
 ## Custom offline voices (Piper)
 
-Besides the free Windows voices, each character can use a custom offline voice with [Piper](https://github.com/OHF-Voice/piper1-gpl):
+Besides the free Windows voices, each character can use a custom offline voice with Piper:
 
-1. Download `piper_windows_amd64.zip` from the Piper releases page and extract it to a folder (keep `piper.exe` and its DLLs together).
-2. Download a voice you like from [piper-voices](https://huggingface.co/rhasspy/piper-voices): you need both `voice.onnx` and `voice.onnx.json` next to each other.
-3. In the app: Settings → Voice engine → **Piper (offline, free)** → **Piper folder** (choose the extracted folder) → **Choose voice (.onnx)** → **Test voice** → **Save**.
-Voice choice, speed and the Piper folder are saved locally, and everything runs offline.
+1. Settings → Voice engine → **Piper (offline, free)** → **Install Piper + a voice for my language**. The app downloads Piper and a voice matching your language (Arabic, French or English) once, then everything runs offline.
+2. Press **Test voice**, then **Save**.
+3. Advanced: you can instead download `piper_windows_amd64.zip` from the Piper releases page yourself, plus any `voice.onnx` and `voice.onnx.json` from [piper-voices](https://huggingface.co/rhasspy/piper-voices), and pick them with **Piper folder** and **Choose voice (.onnx)**.
 
 ## Privacy
 
