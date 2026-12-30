@@ -105,6 +105,12 @@ let waveWeight = 0;
 let happyWeight = 0;
 let waveUntil = 0;
 
+let nextGestureAt = 6 + Math.random() * 6;
+let gestureStart = 0;
+let gestureUntil = 0;
+let gestureKind = 0;
+let gestureWeight = 0;
+
 let chatOpen = false;
 let sending = false;
 let talking = false;
@@ -889,28 +895,28 @@ function update(dt) {
 
   let hipsRx = -0.15 * s;
   let hipsRy = 0;
-  let hipsRz = sway * 0.012;
+  let hipsRz = sway * 0.035;
   let hipsDrop = -sitDrop * s;
 
-  let spineRx = breath * 0.012 * (1 - s * 0.3) + 0.05 * t;
-  let spineRy = -sway * 0.006;
+  let spineRx = breath * 0.022 * (1 - s * 0.3) + 0.05 * t;
+  let spineRy = -sway * 0.012;
   let spineRz = 0;
 
-  let chestRx = breath * 0.018 * (1 - s * 0.3) + 0.10 * s + 0.06 * t;
+  let chestRx = breath * 0.032 * (1 - s * 0.3) + 0.10 * s + 0.06 * t;
   let chestRy = 0;
   let chestRz = 0;
 
-  let neckRx = -p.y * 0.10 * lf + 0.16 * s + 0.07 * t;
-  let neckRy = p.x * 0.16 * lf;
+  let neckRx = -p.y * 0.16 * lf + 0.16 * s + 0.07 * t;
+  let neckRy = p.x * 0.22 * lf;
   let neckRz = 0;
 
-  let headRx = -p.y * 0.14 * lf + 0.30 * s + 0.13 * t;
-  let headRy = p.x * 0.22 * lf;
+  let headRx = -p.y * 0.24 * lf + 0.30 * s + 0.13 * t;
+  let headRy = p.x * 0.38 * lf;
   let headRz = 0.08 * s;
 
-  let luaRx = 0, luaRy = -0.30 * s, luaRz = -0.50 * s - 0.10 * t;
+  let luaRx = 0, luaRy = -0.30 * s, luaRz = -1.2 - 0.05 * t;
   let llaRx = 0, llaRy = 0, llaRz = 0;
-  let ruaRx = 0, ruaRy = 0.30 * s, ruaRz = 0.50 * s + 0.10 * t;
+  let ruaRx = 0, ruaRy = 0.30 * s, ruaRz = 1.2 + 0.05 * t;
   let rlaRx = 0, rlaRy = 0, rlaRz = 0;
 
   let lulRx = -1.5 * s, lulRy = 0, lulRz = 0.14 * s;
@@ -942,6 +948,30 @@ function update(dt) {
     ruaRy += 0.35 * w;
     rlaRz += (-0.45 + 0.35 * Math.sin(elapsed * 13)) * w;
     headRz += 0.08 * w;
+  }
+
+  const calmForGesture = sleepWeight < 0.4 && danceWeight < 0.3 && waveWeight < 0.3 && !dragging;
+  if (elapsed >= nextGestureAt && calmForGesture) {
+    gestureStart = elapsed;
+    gestureUntil = elapsed + 1.6;
+    gestureKind = Math.floor(Math.random() * 3);
+    nextGestureAt = elapsed + 7 + Math.random() * 9;
+  }
+  const inGesture = elapsed < gestureUntil;
+  gestureWeight += ((inGesture ? 1 : 0) - gestureWeight) * Math.min(1, dt * (inGesture ? 6 : 5));
+  if (gestureWeight > 0.001 && inGesture) {
+    const rampIn = Math.min(1, Math.max(0, (elapsed - gestureStart) / 0.3));
+    const rampOut = Math.min(1, Math.max(0, (gestureUntil - elapsed) / 0.35));
+    const env = rampIn * rampOut * gestureWeight;
+    if (gestureKind === 0) {
+      headRz += 0.22 * Math.sin((elapsed - gestureStart) * 3.2) * env;
+    } else if (gestureKind === 1) {
+      luaRz += 0.5 * env;
+      llaRz += 0.35 * env;
+    } else {
+      ruaRz -= 0.45 * env;
+      rlaRz -= 0.3 * env;
+    }
   }
 
   lookTarget.position.set(p.x * 2.2, headWorldY + p.y * 1.4, 1.6);
