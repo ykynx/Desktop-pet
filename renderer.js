@@ -44,6 +44,17 @@ const chooseVrmButton = document.getElementById('chooseVrmButton');
 const voiceEnabledEl = document.getElementById('voiceEnabled');
 const voiceVolumeEl = document.getElementById('voiceVolume');
 const voiceVolumeValueEl = document.getElementById('voiceVolumeValue');
+const gameView = document.getElementById('gameView');
+const gameCloseButton = document.getElementById('gameClose');
+const gameResultEl = document.getElementById('gameResult');
+const rpsButtons = Array.from(document.querySelectorAll('[data-rps]'));
+const buttonMenuEl = document.getElementById('buttonMenu');
+const menuVolumeRow = document.getElementById('menuVolumeRow');
+const menuTimerRow = document.getElementById('menuTimerRow');
+const menuTimerMinutesEl = document.getElementById('menuTimerMinutes');
+const menuTimerStart = document.getElementById('menuTimerStart');
+const toastEl = document.getElementById('toast');
+const toastTextEl = document.getElementById('toastText');
 
 const PROVIDER_BASE_URLS = {
   chatgpt: 'https://api.openai.com/v1',
@@ -138,6 +149,11 @@ let currentBotBubble = null;
 let language = 'ar';
 let voiceEnabled = true;
 let voiceVolume = 1;
+let menuOpen = false;
+let forcedDanceUntil = 0;
+let forcedSleepUntil = 0;
+let happyUntil = 0;
+let toastTimer = null;
 
 let clickTimer = null;
 let pressScreenX = 0;
@@ -240,17 +256,30 @@ function addMessage(role, text) {
   return el;
 }
 
-function openChat() {
-  if (chatOpen) {
-    chatInput.focus();
-    return;
-  }
+function ensurePanel() {
+  if (chatOpen) return;
   chatOpen = true;
   panelEl.classList.remove('hidden');
-  chatView.classList.remove('hidden');
-  settingsView.classList.add('hidden');
   api.setChatOpen(true);
-  setTimeout(() => chatInput.focus(), 60);
+}
+
+function showView(view) {
+  ensurePanel();
+  chatView.classList.add('hidden');
+  settingsView.classList.add('hidden');
+  gameView.classList.add('hidden');
+  if (view === 'settings') {
+    settingsView.classList.remove('hidden');
+  } else if (view === 'game') {
+    gameView.classList.remove('hidden');
+  } else {
+    chatView.classList.remove('hidden');
+    setTimeout(() => chatInput.focus(), 60);
+  }
+}
+
+function openChat() {
+  showView('chat');
 }
 
 function closeChat() {
@@ -262,7 +291,7 @@ function closeChat() {
 }
 
 async function openSettings() {
-  if (!chatOpen) openChat();
+  ensurePanel();
   try {
     const settings = await api.getSettings();
     providerEl.value = settings.provider;
@@ -290,8 +319,7 @@ async function openSettings() {
     keyHintEl.textContent = 'Could not load settings.';
   }
   settingsStatusEl.textContent = '';
-  chatView.classList.add('hidden');
-  settingsView.classList.remove('hidden');
+  showView('settings');
 }
 
 function updateKeyHint(provider) {
@@ -371,8 +399,7 @@ chatInput.addEventListener('keydown', (event) => {
 closeChatButton.addEventListener('click', () => closeChat());
 openSettingsButton.addEventListener('click', () => openSettings());
 settingsBackButton.addEventListener('click', () => {
-  settingsView.classList.add('hidden');
-  chatView.classList.remove('hidden');
+  showView('chat');
 });
 newChatButton.addEventListener('click', () => {
   messagesEl.innerHTML = '';
@@ -733,12 +760,158 @@ window.addEventListener('dblclick', (event) => {
 });
 
 window.addEventListener('blur', () => {
+  closeButtonMenu();
   if (!dragging) return;
   dragging = false;
   api.dragEnd();
 });
 
-window.addEventListener('contextmenu', (event) => event.preventDefault());
+window.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  if (event.target && event.target.closest && event.target.closest('#panel')) return;
+  if (overBody && vrm) openButtonMenu(event.clientX, event.clientY);
+  else closeButtonMenu();
+});
+
+function showToast(text) {
+  if (!text) return;
+  toastTextEl.textContent = text;
+  toastEl.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.add('hidden');
+    toastTimer = null;
+  }, 3500);
+}
+
+function openButtonMenu(x, y) {
+  menuOpen = true;
+  menuVolumeRow.classList.add('hidden');
+  menuTimerRow.classList.add('hidden');
+  buttonMenuEl.classList.remove('hidden');
+  setIgnore(false);
+  const width = buttonMenuEl.offsetWidth || 250;
+  const height = buttonMenuEl.offsetHeight || 260;
+  let left = x + 8;
+  let top = y - 10;
+  if (left + width > window.innerWidth - 6) left = window.innerWidth - width - 6;
+  if (left < 6) left = 6;
+  if (top + height > window.innerHeight - 6) top = window.innerHeight - height - 6;
+  if (top < 6) top = 6;
+  buttonMenuEl.style.left = `${left}px`;
+  buttonMenuEl.style.top = `${top}px`;
+}
+
+function closeButtonMenu() {
+  if (!menuOpen) return;
+  menuOpen = false;
+  buttonMenuEl.classList.add('hidden');
+  menuVolumeRow.classList.add('hidden');
+  menuTimerRow.classList.add('hidden');
+  updateHover();
+}
+
+async function runMenuPcAction(action) {
+  try {
+    await api.pcRequest(action);
+  } catch (error) {
+    // Ignore request errors.
+  }
+}
+
+buttonMenuEl.addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+
+  if (button.dataset.volume) {
+    const direction = button.dataset.volume;
+    runMenuPcAction({ action: 'volume', direction, steps: direction === 'mute' ? 1 : 5 });
+    return;
+  }
+  if (button.id === 'menuTimerStart') {
+    const minutes = Math.max(1, Math.min(1440, parseFloat(menuTimerMinutesEl.value) || 5));
+    runMenuPcAction({ action: 'set_timer', seconds: Math.round(minutes * 60), label: 'Timer' });
+    closeButtonMenu();
+    showToast(`Timer set for ${minutes} min`);
+    return;
+  }
+
+  const action = button.dataset.action;
+  if (!action) return;
+
+  if (action === 'volume') {
+    menuTimerRow.classList.add('hidden');
+    menuVolumeRow.classList.toggle('hidden');
+    return;
+  }
+  if (action === 'timer') {
+    menuVolumeRow.classList.add('hidden');
+    menuTimerRow.classList.toggle('hidden');
+    return;
+  }
+
+  closeButtonMenu();
+
+  if (action === 'chat') openChat();
+  else if (action === 'dance') forcedDanceUntil = elapsed + 8;
+  else if (action === 'wave') waveUntil = elapsed + 1.7;
+  else if (action === 'sleep') forcedSleepUntil = elapsed + 20;
+  else if (action === 'game') showView('game');
+  else if (action === 'screenshot') runMenuPcAction({ action: 'take_screenshot' });
+  else if (action === 'media') runMenuPcAction({ action: 'media_play_pause' });
+  else if (action === 'characters') openCharactersPanel();
+  else if (action === 'settings') openSettings();
+  else if (action === 'hide') {
+    if (api.hideWindow) api.hideWindow();
+  } else if (action === 'exit') {
+    if (api.exitApp) api.exitApp();
+  }
+});
+
+document.addEventListener('mousedown', (event) => {
+  if (!menuOpen) return;
+  if (event.target && event.target.closest && event.target.closest('#buttonMenu')) return;
+  closeButtonMenu();
+}, true);
+
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeButtonMenu();
+});
+
+const RPS_TEXT = {
+  ar: { rock: 'حجر', paper: 'ورق', scissors: 'مقص', you: 'أنت', me: 'أنا', win: 'فزت!', lose: 'فزت عليك!', draw: 'تعادل!' },
+  fr: { rock: 'Pierre', paper: 'Feuille', scissors: 'Ciseaux', you: 'Toi', me: 'Moi', win: 'Tu gagnes !', lose: 'Je gagne !', draw: 'Égalité !' },
+  en: { rock: 'Rock', paper: 'Paper', scissors: 'Scissors', you: 'You', me: 'Me', win: 'You win!', lose: 'I win!', draw: 'Draw!' }
+};
+
+function playRps(playerPick) {
+  const picks = ['rock', 'paper', 'scissors'];
+  const myPick = picks[Math.floor(Math.random() * picks.length)];
+  const text = RPS_TEXT[language] || RPS_TEXT.en;
+  let outcome = 'draw';
+  if (playerPick !== myPick) {
+    if ((playerPick === 'rock' && myPick === 'scissors') || (playerPick === 'paper' && myPick === 'rock') || (playerPick === 'scissors' && myPick === 'paper')) {
+      outcome = 'win';
+    } else {
+      outcome = 'lose';
+    }
+  }
+  const verdict = outcome === 'win' ? text.win : outcome === 'lose' ? text.lose : text.draw;
+  gameResultEl.textContent = `${text.you}: ${text[playerPick]} - ${text.me}: ${text[myPick]} - ${verdict}`;
+  if (outcome === 'lose') waveUntil = elapsed + 1.7;
+  else if (outcome === 'win') happyUntil = elapsed + 2.5;
+  if (voiceEnabled) speakReply(verdict);
+}
+
+for (const button of rpsButtons) {
+  button.addEventListener('click', () => playRps(button.dataset.rps));
+}
+
+gameCloseButton.addEventListener('click', () => showView('chat'));
+
+function openCharactersPanel() {
+  showToast('Characters panel will be added in the next step.');
+}
 
 if (api && api.onPaused) {
   api.onPaused((paused) => {
@@ -787,8 +960,8 @@ if (api && api.onChatChunk) {
 if (api && api.onPcMessage) {
   api.onPcMessage((text) => {
     if (typeof text !== 'string' || !text) return;
-    if (!chatOpen) openChat();
-    addMessage('bot', text);
+    if (chatOpen) addMessage('bot', text);
+    else showToast(text);
   });
 }
 
@@ -933,10 +1106,10 @@ function update(dt) {
 
   updateAudio(dt);
 
-  const musicPlaying = reactions.dance && danceTarget;
+  const musicPlaying = reactions.dance && (danceTarget || elapsed < forcedDanceUntil);
   danceWeight += ((musicPlaying ? 1 : 0) - danceWeight) * Math.min(1, dt * 4);
 
-  const wantSleep = reactions.sleep && idleActive && !musicPlaying;
+  const wantSleep = (reactions.sleep && idleActive && !musicPlaying) || elapsed < forcedSleepUntil;
   sleepWeight += ((wantSleep ? 1 : 0) - sleepWeight) * Math.min(1, dt * 2.2);
 
   const wantTired = reactions.tired && tiredActive && sleepWeight < 0.6 && danceWeight < 0.5;
@@ -944,7 +1117,8 @@ function update(dt) {
 
   const waving = reactions.wave && elapsed < waveUntil;
   waveWeight += ((waving ? 1 : 0) - waveWeight) * Math.min(1, dt * (waving ? 12 : 5));
-  happyWeight += ((waving ? 0.55 : 0) + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
+  const happyBoost = elapsed < happyUntil ? 0.6 : 0;
+  happyWeight += ((waving ? 0.55 : 0) + happyBoost + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
 
   mouthWeight += (((talking || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
 

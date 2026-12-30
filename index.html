@@ -197,6 +197,67 @@
       user-select: text;
       -webkit-user-select: text;
     }
+    #buttonMenu {
+      position: fixed;
+      z-index: 50;
+      width: 250px;
+      box-sizing: border-box;
+      padding: 8px;
+      border-radius: 12px;
+      background: rgba(22, 22, 36, 0.96);
+      border: 1px solid #34344c;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+    .menu-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .menu-grid button, .menu-row button {
+      background: #2b2b42;
+      padding: 7px 6px;
+      font-size: 13px;
+    }
+    .menu-grid button:hover, .menu-row button:hover {
+      background: #3a6df0;
+    }
+    .menu-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .menu-row input {
+      width: 64px;
+    }
+    .row-buttons {
+      display: flex;
+      gap: 6px;
+    }
+    .row-buttons button {
+      flex: 1;
+    }
+    #toast {
+      position: fixed;
+      right: 0;
+      bottom: 90px;
+      width: 420px;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 40;
+    }
+    #toast span {
+      max-width: 86%;
+      background: rgba(30, 30, 46, 0.94);
+      color: #f2f2f8;
+      border-radius: 12px;
+      padding: 9px 14px;
+      font: 13px/1.45 system-ui, sans-serif;
+      text-align: center;
+    }
   </style>
   <script type="importmap">
   {
@@ -325,7 +386,51 @@
       <button id="saveSettings" type="button">Save</button>
       <div id="settingsStatus" class="hint"></div>
     </div>
+
+    <div id="gameView" class="hidden">
+      <header>
+        <strong>Rock Paper Scissors</strong>
+        <span class="spacer"></span>
+        <button id="gameClose" type="button">Close</button>
+      </header>
+      <div class="row-buttons">
+        <button data-rps="rock" type="button">Rock</button>
+        <button data-rps="paper" type="button">Paper</button>
+        <button data-rps="scissors" type="button">Scissors</button>
+      </div>
+      <div id="gameResult" class="hint"></div>
+    </div>
   </div>
+
+  <div id="buttonMenu" class="hidden">
+    <div class="menu-grid">
+      <button data-action="chat" type="button">Chat</button>
+      <button data-action="dance" type="button">Dance</button>
+      <button data-action="wave" type="button">Wave</button>
+      <button data-action="sleep" type="button">Sleep</button>
+      <button data-action="game" type="button">Game</button>
+      <button data-action="screenshot" type="button">Screenshot</button>
+      <button data-action="volume" type="button">Volume</button>
+      <button data-action="media" type="button">Play/Pause</button>
+      <button data-action="timer" type="button">Timer</button>
+      <button data-action="characters" type="button">Characters</button>
+      <button data-action="settings" type="button">Settings</button>
+      <button data-action="hide" type="button">Hide</button>
+      <button data-action="exit" type="button">Exit</button>
+    </div>
+    <div id="menuVolumeRow" class="menu-row hidden">
+      <button data-volume="down" type="button">Vol -</button>
+      <button data-volume="mute" type="button">Mute</button>
+      <button data-volume="up" type="button">Vol +</button>
+    </div>
+    <div id="menuTimerRow" class="menu-row hidden">
+      <input id="menuTimerMinutes" type="number" min="1" max="1440" value="5" />
+      <span>min</span>
+      <button id="menuTimerStart" type="button">Start</button>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden"><span id="toastText"></span></div>
 
   <script type="module">
     const box = document.getElementById('message');

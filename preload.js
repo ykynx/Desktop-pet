@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('companion', {
   onScale: (callback) => ipcRenderer.on('scale-changed', (_event, value) => callback(value)),
   onVrmChanged: (callback) => ipcRenderer.on('vrm-changed', (_event, value) => callback(value)),
   setChatOpen: (open) => ipcRenderer.send('chat:window', open),
+  hideWindow: () => ipcRenderer.send('window:hide'),
+  exitApp: () => ipcRenderer.send('app:quit'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (payload) => ipcRenderer.invoke('settings:save', payload),
   chooseVrm: () => ipcRenderer.invoke('vrm:choose'),

@@ -184,6 +184,16 @@ function createTrayIcon() {
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
     {
+      label: 'Show',
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          mainWindow.setAlwaysOnTop(true, 'screen-saver');
+        }
+      }
+    },
+    { type: 'separator' },
+    {
       label: 'Reactions',
       submenu: [
         {
@@ -1343,6 +1353,12 @@ ipcMain.on('set-ignore', (_event, ignore) => {
 
 ipcMain.on('drag:start', () => startDrag());
 ipcMain.on('drag:end', () => stopDrag());
+
+ipcMain.on('window:hide', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+});
+
+ipcMain.on('app:quit', () => app.quit());
 
 ipcMain.on('chat:window', (_event, open) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
