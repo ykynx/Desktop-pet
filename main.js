@@ -1445,6 +1445,43 @@ ipcMain.handle('animations:list', () => {
 let cursorTimer = null;
 let lastCursorSent = '';
 
+let dailyTimer = null;
+let lastGreetingDate = '';
+let lastWaterAt = Date.now();
+let lastBreakAt = Date.now();
+
+function startDailyWatch() {
+  if (dailyTimer) return;
+  const check = () => {
+    try {
+      const settings = loadSettings();
+      const now = new Date();
+      const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      const hour = now.getHours();
+      if (settings.morningGreeting && hour >= 5 && hour < 12 && lastGreetingDate !== dateKey) {
+        lastGreetingDate = dateKey;
+        send('daily:message', { kind: 'morning' });
+      }
+      const idle = powerMonitor.getSystemIdleTime();
+      if (idle < 300) {
+        const current = Date.now();
+        if (settings.waterReminders && current - lastWaterAt >= 60 * 60 * 1000) {
+          lastWaterAt = current;
+          send('daily:message', { kind: 'water' });
+        }
+        if (settings.breakReminders && current - lastBreakAt >= 45 * 60 * 1000) {
+          lastBreakAt = current;
+          send('daily:message', { kind: 'break' });
+        }
+      }
+    } catch (error) {
+      // Ignore daily check errors.
+    }
+  };
+  dailyTimer = setInterval(check, 60000);
+  setTimeout(check, 6000);
+}
+
 function startCursorWatch() {
   if (cursorTimer) return;
   cursorTimer = setInterval(() => {
@@ -1525,6 +1562,7 @@ if (!gotLock) {
     startCpuWatch();
     startFullscreenWatch();
     startCursorWatch();
+    startDailyWatch();
 
     if (!startupSettings.welcomed) {
       createWelcomeWindow();
@@ -1556,6 +1594,7 @@ if (!gotLock) {
     if (cursorTimer) clearInterval(cursorTimer);
     if (walkTimer) clearInterval(walkTimer);
     if (dropTimer) clearInterval(dropTimer);
+    if (dailyTimer) clearInterval(dailyTimer);
   });
   app.on('window-all-closed', () => app.quit());
 }

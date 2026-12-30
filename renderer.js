@@ -44,6 +44,10 @@ const chooseVrmButton = document.getElementById('chooseVrmButton');
 const voiceEnabledEl = document.getElementById('voiceEnabled');
 const voiceVolumeEl = document.getElementById('voiceVolume');
 const voiceVolumeValueEl = document.getElementById('voiceVolumeValue');
+const morningGreetingEl = document.getElementById('morningGreeting');
+const waterRemindersEl = document.getElementById('waterReminders');
+const breakRemindersEl = document.getElementById('breakReminders');
+const nightSleepyEl = document.getElementById('nightSleepy');
 const gameView = document.getElementById('gameView');
 const gameCloseButton = document.getElementById('gameClose');
 const gameResultEl = document.getElementById('gameResult');
@@ -170,6 +174,13 @@ let forcedDanceUntil = 0;
 let forcedSleepUntil = 0;
 let happyUntil = 0;
 let toastTimer = null;
+let nightSleepyEnabled = true;
+
+const DAILY_TEXT = {
+  ar: { morning: 'صباح الخير! أتمنى لك يوماً جميلاً.', water: 'حان وقت شرب الماء!', break: 'خذ استراحة قصيرة وتحرّك قليلاً.' },
+  fr: { morning: 'Bonjour ! Passe une belle journée.', water: "C'est l'heure de boire de l'eau !", break: 'Prends une petite pause et étire-toi.' },
+  en: { morning: 'Good morning! Have a lovely day.', water: 'Time to drink some water!', break: 'Take a short break and stretch a little.' }
+};
 
 let clickTimer = null;
 let pressScreenX = 0;
@@ -331,6 +342,10 @@ async function openSettings() {
     voiceEnabledEl.checked = voiceEnabled;
     voiceVolumeEl.value = String(voiceVolume);
     voiceVolumeValueEl.textContent = `${Math.round(voiceVolume * 100)}%`;
+    morningGreetingEl.checked = settings.morningGreeting !== false;
+    waterRemindersEl.checked = settings.waterReminders !== false;
+    breakRemindersEl.checked = settings.breakReminders !== false;
+    nightSleepyEl.checked = settings.nightSleepy !== false;
   } catch (error) {
     keyHintEl.textContent = 'Could not load settings.';
   }
@@ -468,6 +483,10 @@ saveSettingsButton.addEventListener('click', async () => {
     startWithWindows: startWithWindowsEl.checked,
     voiceEnabled: voiceEnabledEl.checked,
     voiceVolume: parseFloat(voiceVolumeEl.value),
+    morningGreeting: morningGreetingEl.checked,
+    waterReminders: waterRemindersEl.checked,
+    breakReminders: breakRemindersEl.checked,
+    nightSleepy: nightSleepyEl.checked,
     apiKey: apiKeyEl.value
   };
   let result;
@@ -486,6 +505,7 @@ saveSettingsButton.addEventListener('click', async () => {
   settingsStatusEl.textContent = 'Saved.';
   voiceEnabled = voiceEnabledEl.checked;
   voiceVolume = parseFloat(voiceVolumeEl.value);
+  nightSleepyEnabled = nightSleepyEl.checked;
   setRtl(languageEl.value);
   setTimeout(() => {
     settingsView.classList.add('hidden');
@@ -1117,6 +1137,18 @@ if (api && api.onWalkDone) {
   });
 }
 
+if (api && api.onDailyMessage) {
+  api.onDailyMessage((payload) => {
+    if (!payload || !payload.kind) return;
+    const texts = DAILY_TEXT[language] || DAILY_TEXT.en;
+    const text = texts[payload.kind];
+    if (!text) return;
+    showToast(text);
+    waveUntil = elapsed + 1.7;
+    happyUntil = elapsed + 2;
+  });
+}
+
 if (api && api.onScale) {
   api.onScale((scale) => applyScale(scale));
 }
@@ -1142,6 +1174,7 @@ function startWithSettings(settings) {
     if (settings.language) setRtl(settings.language);
     voiceEnabled = settings.voiceEnabled !== false;
     voiceVolume = Number.isFinite(settings.voiceVolume) ? settings.voiceVolume : 1;
+    nightSleepyEnabled = settings.nightSleepy !== false;
   }
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
   loadCharacter(settings && settings.hasCustomVrm ? './user-character.vrm' : './assets/character.vrm');
@@ -1209,7 +1242,9 @@ function update(dt) {
   const wantSleep = (reactions.sleep && idleActive && !musicPlaying) || elapsed < forcedSleepUntil;
   sleepWeight += ((wantSleep ? 1 : 0) - sleepWeight) * Math.min(1, dt * 2.2);
 
-  const wantTired = reactions.tired && tiredActive && sleepWeight < 0.6 && danceWeight < 0.5;
+  const hour = new Date().getHours();
+  const nightNow = nightSleepyEnabled && (hour >= 23 || hour < 6);
+  const wantTired = reactions.tired && (tiredActive || nightNow) && sleepWeight < 0.6 && danceWeight < 0.5;
   tiredWeight += ((wantTired ? 1 : 0) - tiredWeight) * Math.min(1, dt * 2.5);
 
   const waving = reactions.wave && elapsed < waveUntil;

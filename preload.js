@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('companion', {
   getAnimations: () => ipcRenderer.invoke('animations:list'),
   onGlobalPointer: (callback) => ipcRenderer.on('global-pointer', (_event, value) => callback(value)),
   onWalkDone: (callback) => ipcRenderer.on('alive:walk-done', () => callback()),
+  onDailyMessage: (callback) => ipcRenderer.on('daily:message', (_event, payload) => callback(payload)),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (payload) => ipcRenderer.invoke('settings:save', payload),
   chooseVrm: () => ipcRenderer.invoke('vrm:choose'),
