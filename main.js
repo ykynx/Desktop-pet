@@ -105,6 +105,9 @@ let cpuLowCount = 0;
 
 let chatHistory = [];
 let chatBusy = false;
+let chatAbort = null;
+let chatStopRequested = false;
+const CHAT_IDLE_TIMEOUT_MS = 30000;
 
 const pendingConfirms = new Map();
 let confirmSeq = 1;
@@ -1292,46 +1295,70 @@ ipcMain.handle('chat:send', async (_event, text) => {
   ];
 
   chatBusy = true;
+  chatStopRequested = false;
+  const controller = new AbortController();
+  chatAbort = controller;
+  let idleTimer = null;
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), CHAT_IDLE_TIMEOUT_MS);
+  };
+  armIdle();
   try {
     let response;
     try {
       response = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model: settings.model, messages, stream: true })
+        body: JSON.stringify({ model: settings.model, messages, stream: true }),
+        signal: controller.signal
       });
     } catch (error) {
+      if (chatStopRequested) return { ok: true, stopped: true };
+      if (controller.signal.aborted) {
+        return { ok: false, error: 'The reply timed out after 30 seconds. Please try again.' };
+      }
       return {
         ok: false,
-        error: `Could not connect to ${settings.baseUrl}. Make sure the local server is running (Ollama or LM Studio).`
+        error: `Could not connect to ${settings.baseUrl}. Make sure the local server is running (Ollama or LM Studio). (${error && error.message ? error.message : 'network error'})`
       };
     }
+    armIdle();
 
     if (!response.ok) {
       let detail = '';
       try {
-        detail = (await response.text()).slice(0, 200);
+        detail = (await response.text()).slice(0, 400);
       } catch (error) {
         detail = '';
       }
+      let serverMessage = detail;
+      try {
+        const parsed = JSON.parse(detail);
+        serverMessage = (parsed && parsed.error && (parsed.error.message || parsed.error.status || parsed.error)) || parsed.message || detail;
+        if (typeof serverMessage !== 'string') serverMessage = JSON.stringify(serverMessage);
+      } catch (error) {
+        // Keep the raw text.
+      }
+      serverMessage = String(serverMessage || '').slice(0, 180).replace(/\s+/g, ' ').trim();
       const lowerDetail = detail.toLowerCase();
       const providerLabel = PROVIDER_LABELS[settings.provider] || 'AI';
       const noCredit = response.status === 402 || lowerDetail.includes('quota') || lowerDetail.includes('credit') || lowerDetail.includes('billing') || lowerDetail.includes('insufficient') || lowerDetail.includes('balance') || lowerDetail.includes('exceeded');
       if (noCredit) {
-        return { ok: false, error: `No credit or quota left on your ${providerLabel} account. ${detail ? detail.slice(0, 140) : ''}`.trim() };
+        return { ok: false, error: `No credit or quota left on your ${providerLabel} account (HTTP ${response.status}). ${serverMessage}`.trim() };
       }
       if (response.status === 401 || response.status === 403) {
-        return { ok: false, error: `The API key was rejected (HTTP ${response.status}). Check the ${providerLabel} key in Settings.` };
+        return { ok: false, error: `The API key was rejected (HTTP ${response.status}). ${serverMessage} Check the ${providerLabel} key in Settings.`.trim() };
       }
       if (response.status === 429) {
-        return { ok: false, error: `The ${providerLabel} server is busy or your quota ran out (HTTP 429). Try again in a moment.` };
+        return { ok: false, error: `The ${providerLabel} server is busy or your quota ran out (HTTP 429). ${serverMessage}`.trim() };
       }
       if (response.status === 404) {
-        return { ok: false, error: 'Not found (HTTP 404). Check the Base URL and Model name.' };
+        return { ok: false, error: `Not found (HTTP 404). Check the Base URL and Model name. ${serverMessage}`.trim() };
       }
       return {
         ok: false,
-        error: `AI server error (HTTP ${response.status}). ${detail}`.trim()
+        error: `AI server error (HTTP ${response.status}). ${serverMessage}`.trim()
       };
     }
 
@@ -1351,6 +1378,7 @@ ipcMain.handle('chat:send', async (_event, text) => {
         const chunk = await reader.read();
         if (chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true });
+        armIdle();
 
         let newlineIndex;
         while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
@@ -1389,6 +1417,34 @@ ipcMain.handle('chat:send', async (_event, text) => {
           }
         }
       }
+
+      if (buffer.trim().startsWith('data:')) {
+        const tailData = buffer.trim().slice(5).trim();
+        if (tailData && tailData !== '[DONE]') {
+          try {
+            const json = JSON.parse(tailData);
+            const choice = json.choices && json.choices[0];
+            const delta = choice && (choice.delta || choice.message);
+            const piece = delta && typeof delta.content === 'string' ? delta.content : '';
+            if (piece) {
+              full += piece;
+              if (!decided) {
+                const start = full.trimStart();
+                if (start.length > 0) {
+                  decided = true;
+                  holding = start.startsWith('{') || start.startsWith('`');
+                }
+              }
+              if (decided && !holding) {
+                send('chat:chunk', piece);
+                streamed = true;
+              }
+            }
+          } catch (error) {
+            // Ignore malformed trailing line.
+          }
+        }
+      }
     } else {
       try {
         const json = await response.json();
@@ -1418,9 +1474,26 @@ ipcMain.handle('chat:send', async (_event, text) => {
     if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: 'The reply was interrupted. Please try again.' };
+    if (chatStopRequested) return { ok: true, stopped: true };
+    if (controller.signal.aborted) {
+      return { ok: false, error: 'The reply timed out after 30 seconds. Please try again.' };
+    }
+    return { ok: false, error: `The reply was interrupted: ${error && error.message ? error.message : 'network error'}` };
   } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    chatAbort = null;
+    chatStopRequested = false;
     chatBusy = false;
+  }
+});
+
+ipcMain.on('chat:stop', () => {
+  if (!chatBusy || !chatAbort) return;
+  chatStopRequested = true;
+  try {
+    chatAbort.abort();
+  } catch (error) {
+    // Ignore abort errors.
   }
 });
 

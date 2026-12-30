@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('companion', {
   welcomeFinish: (payload) => ipcRenderer.invoke('welcome:finish', payload),
   chatSend: (text) => ipcRenderer.invoke('chat:send', text),
   chatReset: () => ipcRenderer.invoke('chat:reset'),
+  chatStop: () => ipcRenderer.send('chat:stop'),
   onChatChunk: (callback) => ipcRenderer.on('chat:chunk', (_event, piece) => callback(piece)),
   pcKeyword: (text) => ipcRenderer.invoke('pc:keyword', text),
   pcRequest: (action) => ipcRenderer.invoke('pc:request', action),

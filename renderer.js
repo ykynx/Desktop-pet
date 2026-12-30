@@ -22,6 +22,7 @@ const messagesEl = document.getElementById('messages');
 const chatForm = document.getElementById('chatForm');
 const chatInput = document.getElementById('chatInput');
 const sendButton = document.getElementById('sendButton');
+const stopButton = document.getElementById('stopButton');
 const openSettingsButton = document.getElementById('openSettings');
 const closeChatButton = document.getElementById('closeChat');
 const newChatButton = document.getElementById('newChat');
@@ -390,17 +391,19 @@ async function sendChat() {
   sending = true;
   talking = false;
   sendButton.disabled = true;
+  if (stopButton) stopButton.disabled = false;
 
   let result;
   try {
     result = await api.chatSend(text);
   } catch (error) {
-    result = { ok: false, error: 'Request failed.' };
+    result = { ok: false, error: `Request failed: ${error && error.message ? error.message : 'unknown error'}` };
   }
 
   talking = false;
   sending = false;
   sendButton.disabled = false;
+  if (stopButton) stopButton.disabled = true;
 
   if (result && result.ok && result.action) {
     bubble.remove();
@@ -415,7 +418,7 @@ async function sendChat() {
 
   if (result && result.ok) {
     if (bubble.textContent === '…') bubble.textContent = '';
-    if (bubble.textContent) speakReply(bubble.textContent);
+    if (!result.stopped && bubble.textContent) speakReply(bubble.textContent);
   } else {
     bubble.className = 'msg bot error';
     bubble.textContent = (result && result.error) || 'Something went wrong.';
@@ -428,6 +431,12 @@ chatForm.addEventListener('submit', (event) => {
   event.preventDefault();
   sendChat();
 });
+
+if (stopButton) {
+  stopButton.addEventListener('click', () => {
+    if (api.chatStop) api.chatStop();
+  });
+}
 
 chatInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey) {
