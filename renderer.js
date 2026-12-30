@@ -793,7 +793,11 @@ if (api && api.onVrmChanged) {
   });
 }
 
+let settingsLoaded = false;
+
 function startWithSettings(settings) {
+  if (settingsLoaded) return;
+  settingsLoaded = true;
   if (settings && settings.language) setRtl(settings.language);
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
   loadCharacter(settings && settings.hasCustomVrm ? './user-character.vrm' : './assets/character.vrm');
@@ -806,6 +810,10 @@ if (api && api.getSettings) {
 } else {
   startWithSettings(null);
 }
+
+setTimeout(() => {
+  if (!settingsLoaded) startWithSettings(null);
+}, 2500);
 
 function setBlink(value) {
   const manager = vrm && vrm.expressionManager;

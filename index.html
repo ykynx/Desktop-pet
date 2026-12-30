@@ -212,6 +212,29 @@
   <canvas id="stage"></canvas>
   <div id="message">Loading...</div>
 
+  <script>
+    (function () {
+      function show(text) {
+        var box = document.getElementById('message');
+        if (!box) return;
+        box.style.display = 'block';
+        box.textContent = text;
+      }
+      window.addEventListener('error', function (event) {
+        var target = event.target;
+        if (target && target !== window && target.src) {
+          show('Error: failed to load ' + target.src.split('/').pop());
+        } else {
+          show('Error: ' + (event.message || 'unknown'));
+        }
+      }, true);
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event.reason;
+        show('Error: ' + (reason && reason.message ? reason.message : String(reason)));
+      });
+    })();
+  </script>
+
   <div id="panel" class="hidden">
     <div id="chatView">
       <header>

@@ -340,6 +340,43 @@ function createWindow() {
     send('scale-changed', uiScale);
   });
 
+  mainWindow.webContents.on('console-message', (...args) => {
+    try {
+      let message = '';
+      if (args[0] && typeof args[0] === 'object' && typeof args[0].message === 'string') {
+        message = args[0].message;
+      } else if (typeof args[1] === 'string' && typeof args[2] === 'string') {
+        message = args[2];
+      } else if (typeof args[1] === 'string') {
+        message = args[1];
+      }
+      if (message) {
+        const line = `[${new Date().toISOString()}] ${message}\n`;
+        fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-console.log'), line);
+      }
+    } catch (error) {
+      // Ignore logging errors.
+    }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    try {
+      const line = `[${new Date().toISOString()}] did-fail-load ${errorCode} ${errorDescription} ${validatedURL}\n`;
+      fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-console.log'), line);
+    } catch (error) {
+      // Ignore logging errors.
+    }
+  });
+
+  mainWindow.webContents.on('preload-error', (_event, preloadPath, error) => {
+    try {
+      const line = `[${new Date().toISOString()}] preload-error ${preloadPath} ${error && error.message}\n`;
+      fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-console.log'), line);
+    } catch (error) {
+      // Ignore logging errors.
+    }
+  });
+
   mainWindow.on('hide', () => sendPaused(true));
   mainWindow.on('show', () => sendPaused(false));
   mainWindow.on('minimize', () => sendPaused(true));
