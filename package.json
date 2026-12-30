@@ -11,8 +11,8 @@
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
-    "three": "latest",
-    "@pixiv/three-vrm": "latest"
+    "three": "0.186.0",
+    "@pixiv/three-vrm": "3.7.0"
   },
   "devDependencies": {
     "electron": "latest",

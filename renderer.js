@@ -1,10 +1,19 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin } from '@pixiv/three-vrm';
 
 const api = window.companion;
 const canvas = document.getElementById('stage');
 const messageEl = document.getElementById('message');
+
+window.addEventListener('error', (event) => {
+  showMessage(`Error: ${event.message || 'unknown'}`);
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  showMessage(`Error: ${reason && reason.message ? reason.message : String(reason)}`);
+});
 
 const panelEl = document.getElementById('panel');
 const chatView = document.getElementById('chatView');
@@ -485,24 +494,11 @@ function loadCharacter(url) {
   loader.load(
     url,
     (gltf) => {
+    try {
     vrm = gltf.userData.vrm;
     if (!vrm) {
       showMessage('The character file is not a valid VRM model.');
       return;
-    }
-
-    try {
-      if (VRMUtils && typeof VRMUtils.removeUnnecessaryVertices === 'function') {
-        VRMUtils.removeUnnecessaryVertices(gltf.scene);
-      }
-      if (VRMUtils && typeof VRMUtils.combineSkeletons === 'function') {
-        VRMUtils.combineSkeletons(gltf.scene);
-      }
-      if (VRMUtils && typeof VRMUtils.combineMorphs === 'function') {
-        VRMUtils.combineMorphs(vrm);
-      }
-    } catch (error) {
-      // Optimizations are optional.
     }
 
     const isVrm0 = vrm.meta && vrm.meta.metaVersion === '0';
@@ -561,11 +557,14 @@ function loadCharacter(url) {
     }
 
     messageEl.style.display = 'none';
+    } catch (error) {
+      showMessage(`Load error: ${error && error.message ? error.message : String(error)}`);
+    }
     },
     undefined,
     (error) => {
       console.error(error);
-      showMessage('Could not load the character model.');
+      showMessage(`Could not load the character model. ${error && error.message ? error.message : ''}`.trim());
     }
   );
 }
