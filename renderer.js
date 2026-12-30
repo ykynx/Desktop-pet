@@ -45,6 +45,13 @@ const chooseVrmButton = document.getElementById('chooseVrmButton');
 const voiceEnabledEl = document.getElementById('voiceEnabled');
 const voiceVolumeEl = document.getElementById('voiceVolume');
 const voiceVolumeValueEl = document.getElementById('voiceVolumeValue');
+const voiceSelectEl = document.getElementById('voiceSelect');
+const voicePitchEl = document.getElementById('voicePitch');
+const voicePitchValueEl = document.getElementById('voicePitchValue');
+const voiceRateEl = document.getElementById('voiceRate');
+const voiceRateValueEl = document.getElementById('voiceRateValue');
+const testVoiceButton = document.getElementById('testVoiceButton');
+const voiceHintEl = document.getElementById('voiceHint');
 const morningGreetingEl = document.getElementById('morningGreeting');
 const waterRemindersEl = document.getElementById('waterReminders');
 const breakRemindersEl = document.getElementById('breakReminders');
@@ -182,6 +189,10 @@ let forcedSleepUntil = 0;
 let happyUntil = 0;
 let toastTimer = null;
 let nightSleepyEnabled = true;
+let voiceProfiles = {};
+let activeCharacterId = 'default';
+let availableVoices = [];
+let lastVoiceWarnAt = 0;
 
 const DAILY_TEXT = {
   ar: { morning: 'صباح الخير! أتمنى لك يوماً جميلاً.', water: 'حان وقت شرب الماء!', break: 'خذ استراحة قصيرة وتحرّك قليلاً.' },
@@ -262,22 +273,115 @@ function setRtl(lang) {
   chatInput.dir = rtl ? 'rtl' : 'ltr';
 }
 
-function speakReply(text) {
-  if (!voiceEnabled || !text) return;
-  if (!('speechSynthesis' in window)) return;
+const FEMALE_VOICE_RE = /(female|woman|zira|hoda|salma|amira|zeina|hortense|denise|amelie|aurelie|audrey|samantha|susan|victoria|karen|moira|tessa|fiona|hazel|hedda|helena|eva|marie|yaara|google)/i;
+const NO_VOICE_TEXT = {
+  ar: 'لا يوجد صوت ويندوز مثبت لهذه اللغة. ثبّته من إعدادات ويندوز > الوقت واللغة > الكلام.',
+  fr: "Aucune voix Windows n'est installée pour cette langue. Installez-la dans Paramètres Windows > Heure et langue > Parole.",
+  en: 'No Windows voice is installed for this language. Install one in Windows Settings > Time & Language > Speech.'
+};
+
+function refreshVoices() {
+  if (!('speechSynthesis' in window)) return [];
+  let voices = [];
+  try {
+    voices = window.speechSynthesis.getVoices() || [];
+  } catch (error) {
+    voices = [];
+  }
+  if (voices.length) availableVoices = voices;
+  return availableVoices;
+}
+
+function currentVoiceProfile() {
+  const key = activeCharacterId || 'default';
+  const profile = voiceProfiles[key];
+  return {
+    voiceURI: profile && typeof profile.voiceURI === 'string' ? profile.voiceURI : '',
+    pitch: profile && Number.isFinite(profile.pitch) ? profile.pitch : 1,
+    rate: profile && Number.isFinite(profile.rate) ? profile.rate : 1
+  };
+}
+
+function saveCurrentVoiceProfile(profile) {
+  const key = activeCharacterId || 'default';
+  voiceProfiles[key] = profile;
+}
+
+function pickVoice(lang, preferredURI) {
+  refreshVoices();
+  const voices = availableVoices;
+  if (preferredURI) {
+    const exact = voices.find((voice) => voice && (voice.voiceURI === preferredURI || voice.name === preferredURI));
+    if (exact) return exact;
+  }
+  const matching = voices.filter((voice) => voice && voice.lang && voice.lang.toLowerCase().startsWith(lang));
+  if (matching.length === 0) return null;
+  const female = matching.find((voice) => FEMALE_VOICE_RE.test(voice.name || ''));
+  return female || matching[0];
+}
+
+function speakWith(text, profile, lang, showMissing) {
+  if (!('speechSynthesis' in window)) return false;
   try {
     const synth = window.speechSynthesis;
     synth.cancel();
-    const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 500));
-    utterance.lang = language === 'ar' ? 'ar-SA' : language === 'fr' ? 'fr-FR' : 'en-US';
+    const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 800));
+    utterance.lang = lang === 'ar' ? 'ar-SA' : lang === 'fr' ? 'fr-FR' : 'en-US';
     utterance.volume = voiceVolume;
-    const voices = synth.getVoices();
-    const match = voices.find((voice) => voice && voice.lang && voice.lang.toLowerCase().startsWith(language));
-    if (match) utterance.voice = match;
+    utterance.pitch = Math.min(2, Math.max(0, profile.pitch));
+    utterance.rate = Math.min(2, Math.max(0.5, profile.rate));
+    const voice = pickVoice(lang, profile.voiceURI);
+    if (voice) {
+      utterance.voice = voice;
+    } else if (showMissing) {
+      const now = performance.now();
+      if (now - lastVoiceWarnAt > 300000) {
+        lastVoiceWarnAt = now;
+        showToast(NO_VOICE_TEXT[language] || NO_VOICE_TEXT.en);
+      }
+    }
     synth.speak(utterance);
+    return true;
   } catch (error) {
-    // Speech synthesis unavailable.
+    return false;
   }
+}
+
+function speakReply(text) {
+  if (!voiceEnabled || !text) return;
+  speakWith(text, currentVoiceProfile(), language, true);
+}
+
+function populateVoiceSelect(selectedURI) {
+  refreshVoices();
+  voiceSelectEl.innerHTML = '';
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = 'Auto (female preferred)';
+  voiceSelectEl.appendChild(auto);
+  for (const voice of availableVoices) {
+    const option = document.createElement('option');
+    option.value = voice.voiceURI || voice.name;
+    option.textContent = `${voice.name} (${voice.lang})`;
+    voiceSelectEl.appendChild(option);
+  }
+  voiceSelectEl.value = selectedURI || '';
+  if (voiceSelectEl.value !== (selectedURI || '')) voiceSelectEl.value = '';
+}
+
+function updateVoiceHint() {
+  const lang = languageEl.value;
+  refreshVoices();
+  const has = availableVoices.some((voice) => voice && voice.lang && voice.lang.toLowerCase().startsWith(lang));
+  voiceHintEl.textContent = has ? '' : NO_VOICE_TEXT[lang] || NO_VOICE_TEXT.en;
+}
+
+function readVoiceControls() {
+  return {
+    voiceURI: voiceSelectEl.value || '',
+    pitch: parseFloat(voicePitchEl.value),
+    rate: parseFloat(voiceRateEl.value)
+  };
 }
 
 function addMessage(role, text) {
@@ -356,6 +460,21 @@ async function openSettings() {
     waterRemindersEl.checked = settings.waterReminders !== false;
     breakRemindersEl.checked = settings.breakReminders !== false;
     nightSleepyEl.checked = settings.nightSleepy !== false;
+    voiceProfiles = settings.voiceProfiles && typeof settings.voiceProfiles === 'object' ? settings.voiceProfiles : {};
+    try {
+      const data = await api.getCharacters();
+      activeCharacterId = data && data.active ? data.active : 'default';
+    } catch (error) {
+      activeCharacterId = 'default';
+    }
+    if (activeCharacterId === 'legacy') activeCharacterId = 'default';
+    const profile = currentVoiceProfile();
+    populateVoiceSelect(profile.voiceURI);
+    voicePitchEl.value = String(profile.pitch);
+    voicePitchValueEl.textContent = profile.pitch.toFixed(1);
+    voiceRateEl.value = String(profile.rate);
+    voiceRateValueEl.textContent = profile.rate.toFixed(2);
+    updateVoiceHint();
   } catch (error) {
     keyHintEl.textContent = 'Could not load settings.';
   }
@@ -475,6 +594,44 @@ voiceVolumeEl.addEventListener('input', () => {
   voiceVolumeValueEl.textContent = `${Math.round(parseFloat(voiceVolumeEl.value) * 100)}%`;
 });
 
+voicePitchEl.addEventListener('input', () => {
+  voicePitchValueEl.textContent = parseFloat(voicePitchEl.value).toFixed(1);
+});
+
+voiceRateEl.addEventListener('input', () => {
+  voiceRateValueEl.textContent = parseFloat(voiceRateEl.value).toFixed(2);
+});
+
+voiceSelectEl.addEventListener('change', () => updateVoiceHint());
+languageEl.addEventListener('change', () => updateVoiceHint());
+
+testVoiceButton.addEventListener('click', () => {
+  const lang = languageEl.value;
+  const sample = lang === 'ar' ? 'مرحبا! هذه تجربة لصوتي.' : lang === 'fr' ? 'Bonjour ! Ceci est un test de ma voix.' : 'Hello! This is a test of my voice.';
+  const profile = readVoiceControls();
+  refreshVoices();
+  const voice = pickVoice(lang, profile.voiceURI);
+  updateVoiceHint();
+  if (!voice) {
+    voiceHintEl.textContent = NO_VOICE_TEXT[lang] || NO_VOICE_TEXT.en;
+  }
+  speakWith(sample, profile, lang, true);
+});
+
+if ('speechSynthesis' in window) {
+  try {
+    window.speechSynthesis.addEventListener('voiceschanged', () => {
+      refreshVoices();
+      if (!settingsView.classList.contains('hidden')) {
+        populateVoiceSelect(voiceSelectEl.value);
+        updateVoiceHint();
+      }
+    });
+  } catch (error) {
+    // Ignore voiceschanged errors.
+  }
+}
+
 chooseVrmButton.addEventListener('click', async () => {
   if (!api.chooseVrm) return;
   chooseVrmButton.disabled = true;
@@ -492,6 +649,7 @@ chooseVrmButton.addEventListener('click', async () => {
 });
 
 saveSettingsButton.addEventListener('click', async () => {
+  saveCurrentVoiceProfile(readVoiceControls());
   const payload = {
     provider: providerEl.value,
     baseUrl: baseUrlEl.value,
@@ -507,6 +665,7 @@ saveSettingsButton.addEventListener('click', async () => {
     waterReminders: waterRemindersEl.checked,
     breakReminders: breakRemindersEl.checked,
     nightSleepy: nightSleepyEl.checked,
+    voiceProfiles,
     apiKey: apiKeyEl.value
   };
   let result;
@@ -1059,6 +1218,7 @@ async function refreshCharactersList() {
           other.classList.remove('active');
         }
         button.classList.add('active');
+        activeCharacterId = item.id === 'legacy' ? 'default' : item.id;
         vrmNameEl.textContent = item.name || 'Using the included character';
         loadCharacter(result.url);
         showToast(`Character: ${item.name}`);
@@ -1085,6 +1245,7 @@ charactersAddButton.addEventListener('click', async () => {
   if (result && result.ok) {
     if (result.url) loadCharacter(result.url);
     vrmNameEl.textContent = result.name;
+    activeCharacterId = `user:${result.name}`;
     showToast(`Character: ${result.name}`);
     refreshCharactersList();
   }
@@ -1249,11 +1410,16 @@ function startWithSettings(settings) {
     voiceEnabled = settings.voiceEnabled !== false;
     voiceVolume = Number.isFinite(settings.voiceVolume) ? settings.voiceVolume : 1;
     nightSleepyEnabled = settings.nightSleepy !== false;
+    voiceProfiles = settings.voiceProfiles && typeof settings.voiceProfiles === 'object' ? settings.voiceProfiles : {};
   }
+  refreshVoices();
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
   if (api && api.getCharacters) {
     api.getCharacters()
       .then((data) => {
+        if (data) {
+          activeCharacterId = data.active && data.active !== 'legacy' ? data.active : 'default';
+        }
         if (data && data.url) loadCharacter(data.url);
         else loadCharacter('./assets/character.vrm');
       })

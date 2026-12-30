@@ -620,8 +620,24 @@ function loadSettings() {
     waterReminders: stored.waterReminders !== false,
     breakReminders: stored.breakReminders !== false,
     nightSleepy: stored.nightSleepy !== false,
-    activeCharacter: typeof stored.activeCharacter === 'string' ? stored.activeCharacter : ''
+    activeCharacter: typeof stored.activeCharacter === 'string' ? stored.activeCharacter : '',
+    voiceProfiles: sanitizeVoiceProfiles(stored.voiceProfiles)
   };
+}
+
+function sanitizeVoiceProfiles(value) {
+  const result = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+  for (const key of Object.keys(value).slice(0, 50)) {
+    const item = value[key];
+    if (!item || typeof item !== 'object') continue;
+    result[String(key)] = {
+      voiceURI: typeof item.voiceURI === 'string' ? item.voiceURI.slice(0, 300) : '',
+      pitch: Number.isFinite(item.pitch) ? Math.min(2, Math.max(0, item.pitch)) : 1,
+      rate: Number.isFinite(item.rate) ? Math.min(2, Math.max(0.5, item.rate)) : 1
+    };
+  }
+  return result;
 }
 
 function persistSettings(settings) {
@@ -1178,6 +1194,9 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const breakReminders = payload && typeof payload.breakReminders === 'boolean' ? payload.breakReminders : current.breakReminders;
   const nightSleepy = payload && typeof payload.nightSleepy === 'boolean' ? payload.nightSleepy : current.nightSleepy;
   const activeCharacter = payload && typeof payload.activeCharacter === 'string' ? payload.activeCharacter : current.activeCharacter;
+  const voiceProfiles = payload && payload.voiceProfiles && typeof payload.voiceProfiles === 'object'
+    ? sanitizeVoiceProfiles(payload.voiceProfiles)
+    : current.voiceProfiles;
 
   try {
     persistSettings({
@@ -1197,7 +1216,8 @@ ipcMain.handle('settings:save', (_event, payload) => {
       waterReminders,
       breakReminders,
       nightSleepy,
-      activeCharacter
+      activeCharacter,
+      voiceProfiles
     });
     if (payload && payload.removeKey) removeApiKey(provider);
     if (payload && typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
