@@ -994,6 +994,18 @@ function parseAiJson(text) {
   }
 }
 
+function extractMessageText(json) {
+  if (!json || typeof json !== 'object') return '';
+  const choice = json.choices && json.choices[0];
+  const message = choice && (choice.message || choice.delta);
+  if (message && typeof message.content === 'string' && message.content) return message.content;
+  const candidate = json.candidates && json.candidates[0];
+  if (candidate && candidate.content && Array.isArray(candidate.content.parts)) {
+    return candidate.content.parts.map((part) => (part && typeof part.text === 'string' ? part.text : '')).join('');
+  }
+  return '';
+}
+
 function parseKeywordCommand(input) {
   if (typeof input !== 'string') return null;
   const cleaned = input.trim().replace(/[.!?؟]+$/g, '').trim();
@@ -1382,7 +1394,12 @@ ipcMain.handle('chat:send', async (_event, text) => {
       headers['x-api-key'] = apiKey;
       headers['anthropic-version'] = '2023-06-01';
     }
+    if (settings.provider === 'gemini' || /googleapis\.com/i.test(settings.baseUrl)) {
+      headers['x-goog-api-key'] = apiKey;
+    }
   }
+
+  writeLog(`chat request provider=${settings.provider} model=${settings.model} url=${endpoint}`);
 
   const messages = [
     { role: 'system', content: buildSystemPrompt(settings) },
@@ -1428,6 +1445,7 @@ ipcMain.handle('chat:send', async (_event, text) => {
       } catch (error) {
         detail = '';
       }
+      writeLog(`chat error status=${response.status} body=${detail.slice(0, 300)}`);
       let serverMessage = detail;
       try {
         const parsed = JSON.parse(detail);
@@ -1544,15 +1562,46 @@ ipcMain.handle('chat:send', async (_event, text) => {
     } else {
       try {
         const json = await response.json();
-        const choice = json.choices && json.choices[0];
-        const content = choice && choice.message && typeof choice.message.content === 'string' ? choice.message.content : '';
-        full = content;
+        full = extractMessageText(json);
       } catch (error) {
         full = '';
       }
     }
 
-    if (!full) return { ok: false, error: 'The AI server returned an empty reply.' };
+    writeLog(`chat stream done textLength=${full.length} contentType=${contentType}`);
+
+    if (!full) {
+      try {
+        const retry = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: settings.model, messages, stream: false }),
+          signal: controller.signal
+        });
+        if (retry.ok) {
+          const retryJson = await retry.json();
+          const retryText = extractMessageText(retryJson);
+          writeLog(`chat retry ok length=${retryText.length}`);
+          if (retryText) {
+            full = retryText;
+            send('chat:chunk', full);
+            streamed = true;
+          }
+        } else {
+          let retryBody = '';
+          try {
+            retryBody = (await retry.text()).slice(0, 300);
+          } catch (error) {
+            retryBody = '';
+          }
+          writeLog(`chat retry status=${retry.status} body=${retryBody}`);
+        }
+      } catch (retryError) {
+        writeLog(`chat retry failed ${retryError && retryError.message ? retryError.message : retryError}`);
+      }
+    }
+
+    if (!full) return { ok: false, error: 'The AI server returned an empty reply. Check the Model name and the provider key.' };
 
     const trimmed = full.trimStart();
     if (trimmed.startsWith('{') || trimmed.startsWith('`')) {
