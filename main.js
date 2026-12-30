@@ -24,6 +24,21 @@ const DEFAULT_APPS_TEXT = [
   'Edge = C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 ].join('\n');
 
+const PROVIDERS = ['chatgpt', 'claude', 'gemini', 'ollama', 'lmstudio', 'custom'];
+const PROVIDER_LABELS = {
+  chatgpt: 'ChatGPT',
+  claude: 'Claude',
+  gemini: 'Gemini',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  custom: 'Custom'
+};
+
+function normalizeProvider(value) {
+  if (value === 'cloud') return 'chatgpt';
+  return PROVIDERS.includes(value) ? value : DEFAULT_SETTINGS.provider;
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
@@ -463,7 +478,11 @@ function settingsFile() {
   return path.join(app.getPath('userData'), 'settings.json');
 }
 
-function keyFile() {
+function keyFile(provider) {
+  return path.join(app.getPath('userData'), `key-${provider}.bin`);
+}
+
+function legacyKeyFile() {
   return path.join(app.getPath('userData'), 'key.bin');
 }
 
@@ -479,7 +498,7 @@ function loadSettings() {
     stored = {};
   }
   return {
-    provider: ['ollama', 'lmstudio', 'cloud'].includes(stored.provider) ? stored.provider : DEFAULT_SETTINGS.provider,
+    provider: normalizeProvider(stored.provider),
     baseUrl: typeof stored.baseUrl === 'string' && stored.baseUrl ? stored.baseUrl : DEFAULT_SETTINGS.baseUrl,
     model: typeof stored.model === 'string' ? stored.model : DEFAULT_SETTINGS.model,
     language: ['ar', 'fr', 'en'].includes(stored.language) ? stored.language : DEFAULT_SETTINGS.language,
@@ -488,7 +507,14 @@ function loadSettings() {
     scale: Number.isFinite(stored.scale) ? clampScale(stored.scale) : DEFAULT_SETTINGS.scale,
     startWithWindows: stored.startWithWindows === true,
     vrmPath: typeof stored.vrmPath === 'string' && stored.vrmPath.toLowerCase().endsWith('.vrm') ? stored.vrmPath : '',
-    welcomed: stored.welcomed === true
+    welcomed: stored.welcomed === true,
+    voiceEnabled: stored.voiceEnabled !== false,
+    voiceVolume: Number.isFinite(stored.voiceVolume) ? Math.min(1, Math.max(0, stored.voiceVolume)) : 1,
+    morningGreeting: stored.morningGreeting !== false,
+    waterReminders: stored.waterReminders !== false,
+    breakReminders: stored.breakReminders !== false,
+    nightSleepy: stored.nightSleepy !== false,
+    activeCharacter: typeof stored.activeCharacter === 'string' ? stored.activeCharacter : ''
   };
 }
 
@@ -497,22 +523,35 @@ function persistSettings(settings) {
   fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
 }
 
-function hasSavedKey() {
-  return fs.existsSync(keyFile());
+function hasSavedKey(provider) {
+  if (fs.existsSync(keyFile(provider))) return true;
+  return provider === 'chatgpt' && fs.existsSync(legacyKeyFile());
 }
 
-function saveApiKey(apiKey) {
+function keyStatus() {
+  const status = {};
+  for (const provider of PROVIDERS) {
+    status[provider] = hasSavedKey(provider);
+  }
+  return status;
+}
+
+function saveApiKey(provider, apiKey) {
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error('System encryption is not available on this PC.');
   }
   const encrypted = safeStorage.encryptString(apiKey).toString('base64');
-  fs.writeFileSync(keyFile(), encrypted, 'utf8');
+  fs.writeFileSync(keyFile(provider), encrypted, 'utf8');
 }
 
-function readApiKey() {
+function readApiKey(provider) {
   try {
-    if (!fs.existsSync(keyFile())) return '';
-    const base64 = fs.readFileSync(keyFile(), 'utf8').trim();
+    let file = keyFile(provider);
+    if (!fs.existsSync(file) && provider === 'chatgpt' && fs.existsSync(legacyKeyFile())) {
+      file = legacyKeyFile();
+    }
+    if (!fs.existsSync(file)) return '';
+    const base64 = fs.readFileSync(file, 'utf8').trim();
     if (!base64) return '';
     return safeStorage.decryptString(Buffer.from(base64, 'base64'));
   } catch (error) {
@@ -520,9 +559,10 @@ function readApiKey() {
   }
 }
 
-function removeApiKey() {
+function removeApiKey(provider) {
   try {
-    fs.rmSync(keyFile(), { force: true });
+    fs.rmSync(keyFile(provider), { force: true });
+    if (provider === 'chatgpt') fs.rmSync(legacyKeyFile(), { force: true });
   } catch (error) {
     // Ignore removal errors.
   }
@@ -1001,7 +1041,8 @@ ipcMain.handle('settings:get', () => {
   const settings = loadSettings();
   return {
     ...settings,
-    hasKey: hasSavedKey(),
+    hasKey: hasSavedKey(settings.provider),
+    keyStatus: keyStatus(),
     hasCustomVrm: Boolean(settings.vrmPath && fs.existsSync(settings.vrmPath)),
     customVrmName: settings.vrmPath ? path.basename(settings.vrmPath) : ''
   };
@@ -1009,7 +1050,7 @@ ipcMain.handle('settings:get', () => {
 
 ipcMain.handle('settings:save', (_event, payload) => {
   const current = loadSettings();
-  const provider = payload && ['ollama', 'lmstudio', 'cloud'].includes(payload.provider) ? payload.provider : current.provider;
+  const provider = payload && PROVIDERS.includes(normalizeProvider(payload.provider)) ? normalizeProvider(payload.provider) : current.provider;
   const rawBaseUrl = payload && typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : current.baseUrl;
   const baseUrl = (rawBaseUrl || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, '');
   const model = payload && typeof payload.model === 'string' ? payload.model.trim() : current.model;
@@ -1024,16 +1065,41 @@ ipcMain.handle('settings:save', (_event, payload) => {
     const candidate = payload.vrmPath.trim();
     vrmPath = candidate && candidate.toLowerCase().endsWith('.vrm') && fs.existsSync(candidate) ? candidate : '';
   }
+  const voiceEnabled = payload && typeof payload.voiceEnabled === 'boolean' ? payload.voiceEnabled : current.voiceEnabled;
+  const voiceVolume = payload && Number.isFinite(payload.voiceVolume) ? Math.min(1, Math.max(0, payload.voiceVolume)) : current.voiceVolume;
+  const morningGreeting = payload && typeof payload.morningGreeting === 'boolean' ? payload.morningGreeting : current.morningGreeting;
+  const waterReminders = payload && typeof payload.waterReminders === 'boolean' ? payload.waterReminders : current.waterReminders;
+  const breakReminders = payload && typeof payload.breakReminders === 'boolean' ? payload.breakReminders : current.breakReminders;
+  const nightSleepy = payload && typeof payload.nightSleepy === 'boolean' ? payload.nightSleepy : current.nightSleepy;
+  const activeCharacter = payload && typeof payload.activeCharacter === 'string' ? payload.activeCharacter : current.activeCharacter;
 
   try {
-    persistSettings({ provider, baseUrl, model, language, personality, appsText, startWithWindows, scale, vrmPath, welcomed });
-    if (payload && payload.removeKey) removeApiKey();
+    persistSettings({
+      provider,
+      baseUrl,
+      model,
+      language,
+      personality,
+      appsText,
+      startWithWindows,
+      scale,
+      vrmPath,
+      welcomed,
+      voiceEnabled,
+      voiceVolume,
+      morningGreeting,
+      waterReminders,
+      breakReminders,
+      nightSleepy,
+      activeCharacter
+    });
+    if (payload && payload.removeKey) removeApiKey(provider);
     if (payload && typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
-      saveApiKey(payload.apiKey.trim());
+      saveApiKey(provider, payload.apiKey.trim());
     }
     applyLoginItem(startWithWindows);
     if (scale !== uiScale) applyWindowScale(scale);
-    return { ok: true, hasKey: hasSavedKey() };
+    return { ok: true, hasKey: hasSavedKey(provider), keyStatus: keyStatus() };
   } catch (error) {
     return { ok: false, error: error.message || 'Could not save settings.' };
   }
@@ -1111,14 +1177,21 @@ ipcMain.handle('chat:send', async (_event, text) => {
   if (!settings.baseUrl) return { ok: false, error: 'Set the Base URL in Settings.' };
   if (!settings.model) return { ok: false, error: 'Set the Model name in Settings.' };
 
-  const apiKey = readApiKey();
-  if (settings.provider === 'cloud' && !apiKey) {
-    return { ok: false, error: 'Add an API key in Settings for the cloud API.' };
+  const apiKey = readApiKey(settings.provider);
+  const needsKey = ['chatgpt', 'claude', 'gemini'].includes(settings.provider);
+  if (needsKey && !apiKey) {
+    return { ok: false, error: `Add an API key in Settings for ${PROVIDER_LABELS[settings.provider]}.` };
   }
 
   const endpoint = buildEndpoint(settings.baseUrl);
   const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+    if (settings.provider === 'claude' || /anthropic/i.test(settings.baseUrl)) {
+      headers['x-api-key'] = apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+    }
+  }
 
   const messages = [
     { role: 'system', content: buildSystemPrompt(settings) },
@@ -1149,8 +1222,17 @@ ipcMain.handle('chat:send', async (_event, text) => {
       } catch (error) {
         detail = '';
       }
+      const lowerDetail = detail.toLowerCase();
+      const providerLabel = PROVIDER_LABELS[settings.provider] || 'AI';
+      const noCredit = response.status === 402 || lowerDetail.includes('quota') || lowerDetail.includes('credit') || lowerDetail.includes('billing') || lowerDetail.includes('insufficient') || lowerDetail.includes('balance') || lowerDetail.includes('exceeded');
+      if (noCredit) {
+        return { ok: false, error: `No credit or quota left on your ${providerLabel} account. ${detail ? detail.slice(0, 140) : ''}`.trim() };
+      }
       if (response.status === 401 || response.status === 403) {
-        return { ok: false, error: `The API key was rejected (HTTP ${response.status}). Check the key in Settings.` };
+        return { ok: false, error: `The API key was rejected (HTTP ${response.status}). Check the ${providerLabel} key in Settings.` };
+      }
+      if (response.status === 429) {
+        return { ok: false, error: `The ${providerLabel} server is busy or your quota ran out (HTTP 429). Try again in a moment.` };
       }
       if (response.status === 404) {
         return { ok: false, error: 'Not found (HTTP 404). Check the Base URL and Model name.' };

@@ -43,15 +43,31 @@ const vrmNameEl = document.getElementById('vrmName');
 const chooseVrmButton = document.getElementById('chooseVrmButton');
 
 const PROVIDER_BASE_URLS = {
+  chatgpt: 'https://api.openai.com/v1',
+  claude: 'https://api.anthropic.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
   ollama: 'http://localhost:11434/v1',
   lmstudio: 'http://localhost:1234/v1',
-  cloud: 'https://api.openai.com/v1'
+  custom: ''
 };
 const PROVIDER_MODELS = {
+  chatgpt: 'gpt-6-luna',
+  claude: 'claude-haiku-5-5',
+  gemini: 'gemini-3.8-flash',
   ollama: 'llama3.2',
   lmstudio: '',
-  cloud: 'gpt-4o-mini'
+  custom: ''
 };
+const PROVIDER_LABELS = {
+  chatgpt: 'ChatGPT',
+  claude: 'Claude',
+  gemini: 'Gemini',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  custom: 'Custom'
+};
+const KEY_NEEDED = ['chatgpt', 'claude', 'gemini'];
+let keyStatus = {};
 
 const BASE_WIDTH = 420;
 const BASE_HEIGHT = 640;
@@ -238,14 +254,21 @@ async function openSettings() {
       ? settings.customVrmName
       : 'Using the included character';
     apiKeyEl.value = '';
-    apiKeyEl.placeholder = settings.provider === 'cloud' ? 'sk-...' : 'Not needed for local';
-    keyHintEl.textContent = settings.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
+    keyStatus = settings.keyStatus || {};
+    updateKeyHint(settings.provider);
   } catch (error) {
     keyHintEl.textContent = 'Could not load settings.';
   }
   settingsStatusEl.textContent = '';
   chatView.classList.add('hidden');
   settingsView.classList.remove('hidden');
+}
+
+function updateKeyHint(provider) {
+  const has = Boolean(keyStatus[provider]);
+  const label = PROVIDER_LABELS[provider] || provider;
+  keyHintEl.textContent = has ? `${label} key is saved. Leave blank to keep it.` : 'No key saved.';
+  apiKeyEl.placeholder = KEY_NEEDED.includes(provider) ? 'sk-...' : 'Not needed';
 }
 
 async function sendChat() {
@@ -328,12 +351,13 @@ newChatButton.addEventListener('click', () => {
 
 providerEl.addEventListener('change', () => {
   const provider = providerEl.value;
-  baseUrlEl.value = PROVIDER_BASE_URLS[provider] || '';
-  const previousModels = Object.values(PROVIDER_MODELS);
-  if (!modelEl.value || previousModels.includes(modelEl.value)) {
+  if (provider === 'custom') {
+    if (!baseUrlEl.value) baseUrlEl.value = 'http://localhost:1234/v1';
+  } else {
+    baseUrlEl.value = PROVIDER_BASE_URLS[provider] || '';
     modelEl.value = PROVIDER_MODELS[provider] || '';
   }
-  apiKeyEl.placeholder = provider === 'cloud' ? 'sk-...' : 'Not needed for local';
+  updateKeyHint(provider);
 });
 
 scaleSliderEl.addEventListener('input', () => {
@@ -377,7 +401,8 @@ saveSettingsButton.addEventListener('click', async () => {
     return;
   }
   apiKeyEl.value = '';
-  keyHintEl.textContent = result.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
+  if (result.keyStatus) keyStatus = result.keyStatus;
+  updateKeyHint(providerEl.value);
   settingsStatusEl.textContent = 'Saved.';
   setRtl(languageEl.value);
   setTimeout(() => {
