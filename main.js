@@ -621,6 +621,7 @@ function loadSettings() {
     breakReminders: stored.breakReminders !== false,
     nightSleepy: stored.nightSleepy !== false,
     activeCharacter: typeof stored.activeCharacter === 'string' ? stored.activeCharacter : '',
+    piperDir: typeof stored.piperDir === 'string' && stored.piperDir ? stored.piperDir : '',
     voiceProfiles: sanitizeVoiceProfiles(stored.voiceProfiles)
   };
 }
@@ -632,6 +633,8 @@ function sanitizeVoiceProfiles(value) {
     const item = value[key];
     if (!item || typeof item !== 'object') continue;
     result[String(key)] = {
+      engine: item.engine === 'piper' ? 'piper' : 'windows',
+      piperVoice: typeof item.piperVoice === 'string' ? item.piperVoice.slice(0, 500) : '',
       voiceURI: typeof item.voiceURI === 'string' ? item.voiceURI.slice(0, 300) : '',
       pitch: Number.isFinite(item.pitch) ? Math.min(2, Math.max(0, item.pitch)) : 1,
       rate: Number.isFinite(item.rate) ? Math.min(2, Math.max(0.5, item.rate)) : 1
@@ -1206,6 +1209,7 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const breakReminders = payload && typeof payload.breakReminders === 'boolean' ? payload.breakReminders : current.breakReminders;
   const nightSleepy = payload && typeof payload.nightSleepy === 'boolean' ? payload.nightSleepy : current.nightSleepy;
   const activeCharacter = payload && typeof payload.activeCharacter === 'string' ? payload.activeCharacter : current.activeCharacter;
+  const piperDir = payload && typeof payload.piperDir === 'string' ? payload.piperDir : current.piperDir;
   const voiceProfiles = payload && payload.voiceProfiles && typeof payload.voiceProfiles === 'object'
     ? sanitizeVoiceProfiles(payload.voiceProfiles)
     : current.voiceProfiles;
@@ -1229,6 +1233,7 @@ ipcMain.handle('settings:save', (_event, payload) => {
       breakReminders,
       nightSleepy,
       activeCharacter,
+      piperDir,
       voiceProfiles
     });
     if (payload && payload.removeKey) removeApiKey(provider);
@@ -1346,6 +1351,136 @@ ipcMain.handle('welcome:finish', (_event, payload) => {
 ipcMain.handle('chat:reset', () => {
   chatHistory = [];
   return { ok: true };
+});
+
+function piperExePath() {
+  const dir = loadSettings().piperDir;
+  if (!dir) return null;
+  const exe = path.join(dir, 'piper.exe');
+  return fs.existsSync(exe) ? exe : null;
+}
+
+ipcMain.handle('piper:status', () => {
+  const dir = loadSettings().piperDir;
+  const exe = piperExePath();
+  return { installed: Boolean(exe), dir: dir || '' };
+});
+
+ipcMain.handle('piper:choose-dir', async () => {
+  const options = { title: 'Choose the folder that contains piper.exe', properties: ['openDirectory'] };
+  let result;
+  try {
+    result = await dialog.showOpenDialog(options);
+  } catch (error) {
+    return { ok: false, error: 'Could not open the dialog.' };
+  }
+  if (result.canceled || !result.filePaths.length) return { ok: false };
+  const dir = result.filePaths[0];
+  const exe = path.join(dir, 'piper.exe');
+  if (!fs.existsSync(exe)) return { ok: false, error: 'piper.exe was not found in that folder.' };
+  const settings = loadSettings();
+  persistSettings({ ...settings, piperDir: dir });
+  return { ok: true, dir };
+});
+
+ipcMain.handle('piper:choose-voice', async () => {
+  const options = {
+    title: 'Choose a Piper voice (.onnx)',
+    filters: [{ name: 'Piper voice', extensions: ['onnx'] }],
+    properties: ['openFile']
+  };
+  let result;
+  try {
+    result = await dialog.showOpenDialog(options);
+  } catch (error) {
+    return { ok: false, error: 'Could not open the dialog.' };
+  }
+  if (result.canceled || !result.filePaths.length) return { ok: false };
+  const file = result.filePaths[0];
+  if (!file.toLowerCase().endsWith('.onnx') || !fs.existsSync(file)) {
+    return { ok: false, error: 'Please choose an .onnx voice file.' };
+  }
+  if (!fs.existsSync(`${file}.json`) && !fs.existsSync(file.replace(/\.onnx$/i, '.onnx.json'))) {
+    return { ok: false, error: 'The matching .onnx.json file is missing next to the voice.' };
+  }
+  return { ok: true, path: file, name: path.basename(file).replace(/\.onnx$/i, '') };
+});
+
+function synthesizePiper(text, voicePath, rate) {
+  return new Promise((resolve) => {
+    const exe = piperExePath();
+    const dir = loadSettings().piperDir;
+    if (!exe) {
+      resolve({ ok: false, error: 'Piper is not set up. Choose the Piper folder in Settings.' });
+      return;
+    }
+    if (!voicePath || !fs.existsSync(voicePath)) {
+      resolve({ ok: false, error: 'No Piper voice file is chosen for this character.' });
+      return;
+    }
+    const tmpDir = path.join(app.getPath('userData'), 'tts');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const outFile = path.join(tmpDir, `tts-${Date.now()}.wav`);
+    const lengthScale = Math.min(2, Math.max(0.5, 1 / (rate || 1))).toFixed(2);
+    const cleanText = String(text).slice(0, 900);
+
+    const run = (args, next) => {
+      let child;
+      try {
+        child = spawn(exe, args, { cwd: dir, windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+      } catch (error) {
+        next(false, error.message);
+        return;
+      }
+      let stderr = '';
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch (error) { /* ignore */ }
+        next(false, 'Piper timed out.');
+      }, 60000);
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+      child.on('error', (error) => {
+        clearTimeout(timer);
+        next(false, error.message);
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        next(code === 0 && fs.existsSync(outFile), stderr.slice(0, 200));
+      });
+      try {
+        child.stdin.write(cleanText);
+        child.stdin.end();
+      } catch (error) {
+        // Ignore stdin errors.
+      }
+    };
+
+    run(['--model', voicePath, '--output_file', outFile, '--length_scale', lengthScale], (firstOk, firstErr) => {
+      const finish = (ok, err) => {
+        if (!ok || !fs.existsSync(outFile)) {
+          writeLog(`piper failed: ${err || 'no output'}`);
+          resolve({ ok: false, error: err || 'Piper could not make audio.' });
+          return;
+        }
+        try {
+          const audioBase64 = fs.readFileSync(outFile).toString('base64');
+          fs.rmSync(outFile, { force: true });
+          resolve({ ok: true, audioBase64 });
+        } catch (error) {
+          resolve({ ok: false, error: error.message });
+        }
+      };
+      if (firstOk) {
+        finish(true);
+        return;
+      }
+      run(['-m', voicePath, '-f', outFile], (secondOk, secondErr) => finish(secondOk, secondErr || firstErr));
+    });
+  });
+}
+
+ipcMain.handle('piper:speak', async (_event, payload) => {
+  if (!payload || typeof payload.text !== 'string') return { ok: false, error: 'Nothing to say.' };
+  return synthesizePiper(payload.text, payload.voicePath, Number(payload.rate) || 1);
 });
 
 ipcMain.handle('pc:keyword', async (_event, text) => {

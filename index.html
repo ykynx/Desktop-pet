@@ -393,6 +393,22 @@
       <button id="testVoiceButton" type="button">Test voice</button>
       <div id="voiceHint" class="hint"></div>
 
+      <label>Voice engine
+        <select id="voiceEngine">
+          <option value="windows">Windows voices</option>
+          <option value="piper">Piper (offline, free)</option>
+        </select>
+      </label>
+      <div id="piperBox">
+        <div id="piperStatus" class="hint"></div>
+        <div class="row-buttons">
+          <button id="piperDirButton" type="button">Piper folder</button>
+          <button id="piperVoiceButton" type="button">Choose voice (.onnx)</button>
+        </div>
+        <div id="piperVoiceName" class="hint"></div>
+        <div class="hint">Download piper_windows_amd64.zip from the Piper releases page, extract it, then choose its folder here. Voices (.onnx + .onnx.json) come from the piper-voices collection on Hugging Face.</div>
+      </div>
+
       <label class="row-label">
         <input id="morningGreeting" type="checkbox" checked />
         Morning greeting

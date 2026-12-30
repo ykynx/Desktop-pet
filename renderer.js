@@ -52,6 +52,12 @@ const voiceRateEl = document.getElementById('voiceRate');
 const voiceRateValueEl = document.getElementById('voiceRateValue');
 const testVoiceButton = document.getElementById('testVoiceButton');
 const voiceHintEl = document.getElementById('voiceHint');
+const voiceEngineEl = document.getElementById('voiceEngine');
+const piperBoxEl = document.getElementById('piperBox');
+const piperStatusEl = document.getElementById('piperStatus');
+const piperDirButton = document.getElementById('piperDirButton');
+const piperVoiceButton = document.getElementById('piperVoiceButton');
+const piperVoiceNameEl = document.getElementById('piperVoiceName');
 const morningGreetingEl = document.getElementById('morningGreeting');
 const waterRemindersEl = document.getElementById('waterReminders');
 const breakRemindersEl = document.getElementById('breakReminders');
@@ -193,6 +199,9 @@ let voiceProfiles = {};
 let activeCharacterId = 'default';
 let availableVoices = [];
 let lastVoiceWarnAt = 0;
+let currentPiperVoicePath = '';
+let piperAudio = null;
+let piperPlaying = false;
 
 const DAILY_TEXT = {
   ar: { morning: 'صباح الخير! أتمنى لك يوماً جميلاً.', water: 'حان وقت شرب الماء!', break: 'خذ استراحة قصيرة وتحرّك قليلاً.' },
@@ -296,6 +305,8 @@ function currentVoiceProfile() {
   const key = activeCharacterId || 'default';
   const profile = voiceProfiles[key];
   return {
+    engine: profile && profile.engine === 'piper' ? 'piper' : 'windows',
+    piperVoice: profile && typeof profile.piperVoice === 'string' ? profile.piperVoice : '',
     voiceURI: profile && typeof profile.voiceURI === 'string' ? profile.voiceURI : '',
     pitch: profile && Number.isFinite(profile.pitch) ? profile.pitch : 1,
     rate: profile && Number.isFinite(profile.rate) ? profile.rate : 1
@@ -349,7 +360,76 @@ function speakWith(text, profile, lang, showMissing) {
 
 function speakReply(text) {
   if (!voiceEnabled || !text) return;
-  speakWith(text, currentVoiceProfile(), language, true);
+  const profile = currentVoiceProfile();
+  if (profile.engine === 'piper') {
+    speakPiper(text, profile).then((ok) => {
+      if (!ok) speakWith(text, profile, language, true);
+    });
+    return;
+  }
+  speakWith(text, profile, language, true);
+}
+
+async function speakPiper(text, profile) {
+  if (!api.piperSpeak) return false;
+  try {
+    const result = await api.piperSpeak({
+      text: String(text).slice(0, 900),
+      voicePath: profile.piperVoice,
+      rate: profile.rate
+    });
+    if (!result || !result.ok) {
+      showToast(result && result.error ? result.error : 'Piper could not speak.');
+      return false;
+    }
+    if (piperAudio) {
+      try {
+        piperAudio.pause();
+      } catch (error) {
+        // Ignore stop errors.
+      }
+      piperAudio = null;
+    }
+    const audio = new Audio(`data:audio/wav;base64,${result.audioBase64}`);
+    audio.volume = voiceVolume;
+    piperAudio = audio;
+    piperPlaying = true;
+    audio.onended = () => {
+      if (piperAudio === audio) {
+        piperPlaying = false;
+        piperAudio = null;
+      }
+    };
+    audio.onerror = () => {
+      if (piperAudio === audio) {
+        piperPlaying = false;
+        piperAudio = null;
+      }
+    };
+    await audio.play();
+    return true;
+  } catch (error) {
+    piperPlaying = false;
+    return false;
+  }
+}
+
+async function updatePiperUi() {
+  if (!voiceEngineEl) return;
+  const isPiper = voiceEngineEl.value === 'piper';
+  piperBoxEl.classList.toggle('hidden', !isPiper);
+  piperVoiceNameEl.textContent = currentPiperVoicePath
+    ? `Voice: ${currentPiperVoicePath.split(/[\\/]/).pop()}`
+    : 'No voice file chosen.';
+  if (!isPiper) return;
+  try {
+    const status = await api.piperStatus();
+    piperStatusEl.textContent = status && status.installed
+      ? `Piper ready: ${status.dir}`
+      : 'Piper is not set up yet: choose the folder that contains piper.exe.';
+  } catch (error) {
+    piperStatusEl.textContent = 'Could not check Piper.';
+  }
 }
 
 function populateVoiceSelect(selectedURI) {
@@ -378,6 +458,8 @@ function updateVoiceHint() {
 
 function readVoiceControls() {
   return {
+    engine: voiceEngineEl ? voiceEngineEl.value : 'windows',
+    piperVoice: currentPiperVoicePath,
     voiceURI: voiceSelectEl.value || '',
     pitch: parseFloat(voicePitchEl.value),
     rate: parseFloat(voiceRateEl.value)
@@ -475,6 +557,9 @@ async function openSettings() {
     voiceRateEl.value = String(profile.rate);
     voiceRateValueEl.textContent = profile.rate.toFixed(2);
     updateVoiceHint();
+    voiceEngineEl.value = profile.engine === 'piper' ? 'piper' : 'windows';
+    currentPiperVoicePath = profile.piperVoice || '';
+    await updatePiperUi();
   } catch (error) {
     keyHintEl.textContent = 'Could not load settings.';
   }
@@ -609,6 +694,12 @@ testVoiceButton.addEventListener('click', () => {
   const lang = languageEl.value;
   const sample = lang === 'ar' ? 'مرحبا! هذه تجربة لصوتي.' : lang === 'fr' ? 'Bonjour ! Ceci est un test de ma voix.' : 'Hello! This is a test of my voice.';
   const profile = readVoiceControls();
+  if (profile.engine === 'piper') {
+    speakPiper(sample, profile).then((ok) => {
+      if (!ok) piperVoiceNameEl.textContent = 'Piper could not speak. Check the Piper folder and voice file.';
+    });
+    return;
+  }
   refreshVoices();
   const voice = pickVoice(lang, profile.voiceURI);
   updateVoiceHint();
@@ -617,6 +708,38 @@ testVoiceButton.addEventListener('click', () => {
   }
   speakWith(sample, profile, lang, true);
 });
+
+if (voiceEngineEl) {
+  voiceEngineEl.addEventListener('change', () => updatePiperUi());
+  piperDirButton.addEventListener('click', async () => {
+    let result = null;
+    try {
+      result = await api.piperChooseDir();
+    } catch (error) {
+      result = null;
+    }
+    if (result && result.ok) {
+      showToast('Piper folder saved.');
+      updatePiperUi();
+    } else if (result && result.error) {
+      piperStatusEl.textContent = result.error;
+    }
+  });
+  piperVoiceButton.addEventListener('click', async () => {
+    let result = null;
+    try {
+      result = await api.piperChooseVoice();
+    } catch (error) {
+      result = null;
+    }
+    if (result && result.ok) {
+      currentPiperVoicePath = result.path;
+      updatePiperUi();
+    } else if (result && result.error) {
+      piperVoiceNameEl.textContent = result.error;
+    }
+  });
+}
 
 if ('speechSynthesis' in window) {
   try {
@@ -1501,7 +1624,7 @@ function update(dt) {
   const happyBoost = elapsed < happyUntil ? 0.6 : 0;
   happyWeight += ((waving ? 0.55 : 0) + happyBoost + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
 
-  mouthWeight += (((talking || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
+  mouthWeight += (((talking || piperPlaying || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
 
   const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !vrmaMixer;
   if (elapsed >= nextAliveAt && calmAlive) {

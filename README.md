@@ -66,6 +66,15 @@ You can add your own `.vrm` characters:
 
 Please share only character models you have the right to share. VRoid Studio lets you export your own models, but sample models, models bought from stores, or models made by other people each have their own license — check it before uploading. The MIT license in this repository covers the code only, not the character models. When you add a model made by someone else, credit the creator in [CREDITS.md](CREDITS.md) and keep their license terms.
 
+## Custom offline voices (Piper)
+
+Besides the free Windows voices, each character can use a custom offline voice with [Piper](https://github.com/OHF-Voice/piper1-gpl):
+
+1. Download `piper_windows_amd64.zip` from the Piper releases page and extract it to a folder (keep `piper.exe` and its DLLs together).
+2. Download a voice you like from [piper-voices](https://huggingface.co/rhasspy/piper-voices): you need both `voice.onnx` and `voice.onnx.json` next to each other.
+3. In the app: Settings → Voice engine → **Piper (offline, free)** → **Piper folder** (choose the extracted folder) → **Choose voice (.onnx)** → **Test voice** → **Save**.
+Voice choice, speed and the Piper folder are saved locally, and everything runs offline.
+
 ## Privacy
 
 - Chats are sent only to the AI server you configure: your local Ollama/LM Studio server on your PC, or the cloud API endpoint you enter. No developer server, no telemetry, no analytics.
