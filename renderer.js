@@ -30,6 +30,8 @@ const appsTextEl = document.getElementById('appsText');
 const scaleSliderEl = document.getElementById('scaleSlider');
 const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
+const vrmNameEl = document.getElementById('vrmName');
+const chooseVrmButton = document.getElementById('chooseVrmButton');
 
 const PROVIDER_BASE_URLS = {
   ollama: 'http://localhost:11434/v1',
@@ -217,6 +219,9 @@ async function openSettings() {
     scaleSliderEl.value = String(scaleValue);
     scaleValueEl.textContent = `${Math.round(scaleValue * 100)}%`;
     startWithWindowsEl.checked = Boolean(settings.startWithWindows);
+    vrmNameEl.textContent = settings.hasCustomVrm && settings.customVrmName
+      ? settings.customVrmName
+      : 'Using the included character';
     apiKeyEl.value = '';
     apiKeyEl.placeholder = settings.provider === 'cloud' ? 'sk-...' : 'Not needed for local';
     keyHintEl.textContent = settings.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved.';
@@ -318,6 +323,20 @@ providerEl.addEventListener('change', () => {
 
 scaleSliderEl.addEventListener('input', () => {
   scaleValueEl.textContent = `${Math.round(parseFloat(scaleSliderEl.value) * 100)}%`;
+});
+
+chooseVrmButton.addEventListener('click', async () => {
+  if (!api.chooseVrm) return;
+  chooseVrmButton.disabled = true;
+  try {
+    const result = await api.chooseVrm();
+    if (result && result.ok) {
+      vrmNameEl.textContent = result.name;
+    }
+  } catch (error) {
+    // Ignore chooser errors.
+  }
+  chooseVrmButton.disabled = false;
 });
 
 saveSettingsButton.addEventListener('click', async () => {
