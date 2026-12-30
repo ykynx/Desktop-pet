@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('companion', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (payload) => ipcRenderer.invoke('settings:save', payload),
   chooseVrm: () => ipcRenderer.invoke('vrm:choose'),
+  getCharacters: () => ipcRenderer.invoke('characters:list'),
+  selectCharacter: (id) => ipcRenderer.invoke('characters:select', id),
   welcomeFinish: (payload) => ipcRenderer.invoke('welcome:finish', payload),
   chatSend: (text) => ipcRenderer.invoke('chat:send', text),
   chatReset: () => ipcRenderer.invoke('chat:reset'),

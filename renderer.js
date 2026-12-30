@@ -52,6 +52,10 @@ const gameView = document.getElementById('gameView');
 const gameCloseButton = document.getElementById('gameClose');
 const gameResultEl = document.getElementById('gameResult');
 const rpsButtons = Array.from(document.querySelectorAll('[data-rps]'));
+const charactersView = document.getElementById('charactersView');
+const charactersListEl = document.getElementById('charactersList');
+const charactersAddButton = document.getElementById('charactersAdd');
+const charactersCloseButton = document.getElementById('charactersClose');
 const buttonMenuEl = document.getElementById('buttonMenu');
 const menuVolumeRow = document.getElementById('menuVolumeRow');
 const menuTimerRow = document.getElementById('menuTimerRow');
@@ -295,10 +299,13 @@ function showView(view) {
   chatView.classList.add('hidden');
   settingsView.classList.add('hidden');
   gameView.classList.add('hidden');
+  charactersView.classList.add('hidden');
   if (view === 'settings') {
     settingsView.classList.remove('hidden');
   } else if (view === 'game') {
     gameView.classList.remove('hidden');
+  } else if (view === 'characters') {
+    charactersView.classList.remove('hidden');
   } else {
     chatView.classList.remove('hidden');
     setTimeout(() => chatInput.focus(), 60);
@@ -464,6 +471,8 @@ chooseVrmButton.addEventListener('click', async () => {
     const result = await api.chooseVrm();
     if (result && result.ok) {
       vrmNameEl.textContent = result.name;
+      if (result.url) loadCharacter(result.url);
+      if (chatOpen && !charactersView.classList.contains('hidden')) refreshCharactersList();
     }
   } catch (error) {
     // Ignore chooser errors.
@@ -1012,9 +1021,61 @@ for (const button of rpsButtons) {
 
 gameCloseButton.addEventListener('click', () => showView('chat'));
 
-function openCharactersPanel() {
-  showToast('Characters panel will be added in the next step.');
+async function refreshCharactersList() {
+  charactersListEl.innerHTML = '';
+  let data = { characters: [], active: '', url: '' };
+  try {
+    data = await api.getCharacters();
+  } catch (error) {
+    data = { characters: [], active: '', url: '' };
+  }
+  for (const item of data.characters || []) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = item.name;
+    if (item.id === data.active) button.classList.add('active');
+    button.addEventListener('click', async () => {
+      let result = null;
+      try {
+        result = await api.selectCharacter(item.id);
+      } catch (error) {
+        result = null;
+      }
+      if (result && result.ok) {
+        for (const other of charactersListEl.querySelectorAll('button')) {
+          other.classList.remove('active');
+        }
+        button.classList.add('active');
+        vrmNameEl.textContent = item.name || 'Using the included character';
+        loadCharacter(result.url);
+        showToast(`Character: ${item.name}`);
+      }
+    });
+    charactersListEl.appendChild(button);
+  }
 }
+
+function openCharactersPanel() {
+  showView('characters');
+  refreshCharactersList();
+}
+
+charactersCloseButton.addEventListener('click', () => showView('chat'));
+charactersAddButton.addEventListener('click', async () => {
+  if (!api.chooseVrm) return;
+  let result = null;
+  try {
+    result = await api.chooseVrm();
+  } catch (error) {
+    result = null;
+  }
+  if (result && result.ok) {
+    if (result.url) loadCharacter(result.url);
+    vrmNameEl.textContent = result.name;
+    showToast(`Character: ${result.name}`);
+    refreshCharactersList();
+  }
+});
 
 if (api && api.onPaused) {
   api.onPaused((paused) => {
@@ -1177,7 +1238,16 @@ function startWithSettings(settings) {
     nightSleepyEnabled = settings.nightSleepy !== false;
   }
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
-  loadCharacter(settings && settings.hasCustomVrm ? './user-character.vrm' : './assets/character.vrm');
+  if (api && api.getCharacters) {
+    api.getCharacters()
+      .then((data) => {
+        if (data && data.url) loadCharacter(data.url);
+        else loadCharacter('./assets/character.vrm');
+      })
+      .catch(() => loadCharacter('./assets/character.vrm'));
+  } else {
+    loadCharacter('./assets/character.vrm');
+  }
 }
 
 if (api && api.getSettings) {

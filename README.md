@@ -28,6 +28,13 @@ A lightweight 3D anime companion that stands above the Windows taskbar. She reac
 - Pauses rendering when hidden or when a full-screen app or game is in the foreground.
 - 30 FPS cap (12 FPS while sleeping), low-power GPU preference.
 
+- AI providers built in: ChatGPT, Claude, Gemini, Ollama, LM Studio, or any Custom OpenAI-compatible endpoint. Each provider keeps its own encrypted API key.
+- Read replies aloud with the Windows voice (Arabic, French or English matching the language setting), with voice on/off and volume; her mouth moves while she talks.
+- Right-click her for a button menu: Chat, Dance, Wave, Sleep, Game, Screenshot, Volume, Play/Pause, Timer, Characters, Settings, Hide, Exit. Hidden? Tray → Show brings her back.
+- She feels alive: sometimes walks along the taskbar and sits; her head and eyes follow the mouse anywhere on screen; stroking her head makes her happy; while dragged her legs swing and she drops back onto the taskbar when released. If you put `.vrma` files in `assets/animations` she plays them, otherwise she is animated in code.
+- Daily life: morning greeting, water and break reminders, and sleepy at night. Each can be turned off in Settings. Rock Paper Scissors mini game from the Game button.
+- Multiple characters: switch between `.vrm` files from the Characters menu (see [Characters](#characters)).
+
 ## Install (Windows x64)
 
 1. Open the **Releases** page of this repository.
@@ -49,6 +56,15 @@ The installer is not code-signed, so Windows may show **"Windows protected your 
   - **Language** (Arabic / French / English), **Personality**, **Allowed apps** (one per line: `Name = path or exe`), **Character size**, **Start with Windows**.
 - Keyword commands that work with no AI server, for example: `open notepad`, `open youtube.com`, `volume up`, `volume down`, `mute`, `play`, `pause`, `timer 5 minutes`, `screenshot`, `lock` (Arabic and French equivalents also work).
 - Right-click the tray icon to toggle each reaction on or off, or to **Exit**.
+
+## Characters
+
+You can add your own `.vrm` characters:
+
+1. **For everyone (from the repository):** create a folder `assets/characters` in the repository and upload your `.vrm` files there. After the next build every file in that folder appears in the **Characters** menu inside the app (right-click her → **Characters**). The file `assets/character.vrm` remains the default character.
+2. **Just for you (no rebuild):** right-click her → **Characters** → **Add .vrm file**, or Settings → Character model → **Choose .vrm file**. The file is copied into your local app-data `characters` folder and appears in the same menu.
+
+Please share only character models you have the right to share. VRoid Studio lets you export your own models, but sample models, models bought from stores, or models made by other people each have their own license — check it before uploading. The MIT license in this repository covers the code only, not the character models. When you add a model made by someone else, credit the creator in [CREDITS.md](CREDITS.md) and keep their license terms.
 
 ## Privacy
 
@@ -90,4 +106,5 @@ Code licensed under the MIT License, see [LICENSE](LICENSE). The character model
 - **التثبيت**: من صفحة Releases نزّل ملف `DesktopCompanion-Setup-1.0.0.exe` ثم شغّله.
 - **تحذير Windows SmartScreen**: التثبيت غير موقّع رقمياً، لذلك قد تظهر رسالة "Windows protected your PC". اضغط **More info** ثم **Run anyway**.
 - **الخصوصية**: المحادثات تذهب فقط إلى خادم الـ AI الذي تختاره أنت (محلي أو API خارجي)، ولا يوجد أي تتبّع. مفتاح الـ API يُشفَّر على جهازك بواسطة `safeStorage` في ويندوز ولا يُحفظ في الكود أو المستودع. الصوت يُقرأ كمستوى صوت فقط دون تسجيل، ولقطات الشاشة تُحفظ في مجلد Pictures فقط عندما تطلبها. التطبيق لا يحذف ولا يعدّل أي من ملفاتك.
+- **الشخصيات**: تقدر تبدّل بين ملفات `.vrm` من قائمة **Characters** (كليك يمين عليها). لإضافة شخصية للجميع ضع الملفات في مجلد `assets/characters` في المستودع، أو أضفها لنفسك فقط بزر **Add .vrm file**. شارك فقط النماذج التي تملك حق مشاركتها، واذكر صانعها في CREDITS.md.
 - **الترخيص**: الكود برخصة MIT، والشخصية مذكورة في [CREDITS.md](CREDITS.md).

@@ -129,6 +129,23 @@ function registerAppProtocol() {
         return new Response(userData, { headers: { 'content-type': 'model/gltf-binary' } });
       }
 
+      if (relativePath.startsWith('/characters/app/') || relativePath.startsWith('/characters/user/')) {
+        const isApp = relativePath.startsWith('/characters/app/');
+        const name = decodeURIComponent(relativePath.slice(isApp ? 16 : 17));
+        if (!/^[A-Za-z0-9 _.-]+\.vrm$/i.test(name) || name.includes('..')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const baseDir = isApp
+          ? path.join(__dirname, 'assets', 'characters')
+          : path.join(app.getPath('userData'), 'characters');
+        const characterFile = path.join(baseDir, name);
+        if (!fs.existsSync(characterFile)) {
+          return new Response('Not found', { status: 404 });
+        }
+        const characterData = await fs.promises.readFile(characterFile);
+        return new Response(characterData, { headers: { 'content-type': 'model/gltf-binary' } });
+      }
+
       const filePath = path.resolve(path.join(root, relativePath));
       if (filePath !== root && !filePath.startsWith(root + path.sep)) {
         return new Response('Forbidden', { status: 403 });
@@ -1133,10 +1150,75 @@ ipcMain.handle('vrm:choose', async () => {
   if (!file.toLowerCase().endsWith('.vrm') || !fs.existsSync(file)) {
     return { ok: false, error: 'Please choose a .vrm file.' };
   }
+  try {
+    const dir = path.join(app.getPath('userData'), 'characters');
+    fs.mkdirSync(dir, { recursive: true });
+    const baseName = path.basename(file).replace(/[^A-Za-z0-9 _.-]/g, '_');
+    const name = baseName.toLowerCase().endsWith('.vrm') ? baseName : `${baseName}.vrm`;
+    fs.copyFileSync(file, path.join(dir, name));
+    const settings = loadSettings();
+    persistSettings({ ...settings, activeCharacter: `user:${name}`, vrmPath: '' });
+    return { ok: true, path: file, name, url: `./characters/user/${encodeURIComponent(name)}` };
+  } catch (error) {
+    return { ok: false, error: error.message || 'Could not copy the file.' };
+  }
+});
+
+function listCharacters() {
+  const result = [{ id: 'default', name: 'Default' }];
+  const add = (dir, prefix) => {
+    try {
+      if (!fs.existsSync(dir)) return;
+      for (const file of fs.readdirSync(dir)) {
+        if (file.toLowerCase().endsWith('.vrm')) {
+          result.push({ id: `${prefix}:${file}`, name: file.replace(/\.vrm$/i, '') });
+        }
+      }
+    } catch (error) {
+      // Ignore folder errors.
+    }
+  };
+  add(path.join(__dirname, 'assets', 'characters'), 'app');
+  add(path.join(app.getPath('userData'), 'characters'), 'user');
+  return result;
+}
+
+function characterUrl(id) {
+  if (!id || id === 'default') return './assets/character.vrm';
+  const index = id.indexOf(':');
+  if (index < 0) return './assets/character.vrm';
+  const prefix = id.slice(0, index);
+  const file = id.slice(index + 1);
+  if (!/^[A-Za-z0-9 _.-]+\.vrm$/i.test(file) || file.includes('..')) return './assets/character.vrm';
+  if (prefix === 'app') return `./characters/app/${encodeURIComponent(file)}`;
+  if (prefix === 'user') return `./characters/user/${encodeURIComponent(file)}`;
+  return './assets/character.vrm';
+}
+
+ipcMain.handle('characters:list', () => {
   const settings = loadSettings();
-  persistSettings({ ...settings, vrmPath: file });
-  send('vrm-changed', true);
-  return { ok: true, path: file, name: path.basename(file) };
+  let active = settings.activeCharacter;
+  let url = './assets/character.vrm';
+  if (active && active !== 'default') {
+    const exists = listCharacters().some((item) => item.id === active);
+    if (exists) {
+      url = characterUrl(active);
+    } else {
+      active = 'default';
+    }
+  } else if (!active && settings.vrmPath && fs.existsSync(settings.vrmPath)) {
+    active = 'legacy';
+    url = './user-character.vrm';
+  }
+  return { characters: listCharacters(), active, url };
+});
+
+ipcMain.handle('characters:select', (_event, id) => {
+  const valid = typeof id === 'string' && listCharacters().some((item) => item.id === id);
+  if (!valid) return { ok: false };
+  const settings = loadSettings();
+  persistSettings({ ...settings, activeCharacter: id, vrmPath: '' });
+  return { ok: true, url: characterUrl(id) };
 });
 
 ipcMain.handle('welcome:finish', (_event, payload) => {

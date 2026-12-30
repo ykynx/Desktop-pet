@@ -239,6 +239,21 @@
     .row-buttons button {
       flex: 1;
     }
+    .char-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+      flex: 1;
+      min-height: 0;
+    }
+    .char-list button {
+      text-align: start;
+      background: #2b2b42;
+    }
+    .char-list button.active {
+      background: #3a6df0;
+    }
     #toast {
       position: fixed;
       right: 0;
@@ -417,6 +432,17 @@
         <button data-rps="scissors" type="button">Scissors</button>
       </div>
       <div id="gameResult" class="hint"></div>
+    </div>
+
+    <div id="charactersView" class="hidden">
+      <header>
+        <strong>Characters</strong>
+        <span class="spacer"></span>
+        <button id="charactersClose" type="button">Close</button>
+      </header>
+      <div id="charactersList" class="char-list"></div>
+      <button id="charactersAdd" type="button">Add .vrm file</button>
+      <div class="hint">Place .vrm files in the assets/characters folder to include them with the app.</div>
     </div>
   </div>
 
