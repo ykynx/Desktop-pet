@@ -175,6 +175,10 @@ let dragWeight = 0;
 let nextAliveAt = 18 + Math.random() * 20;
 let walkingUntil = 0;
 let walkWeight = 0;
+let walkPhase = 0;
+let walkSpeedPx = 0;
+let turnWeight = 0;
+let pendingWalk = null;
 let sitUntil = 0;
 let sitAliveWeight = 0;
 let vrmaMixer = null;
@@ -956,6 +960,7 @@ function loadCharacter(url) {
   vrmaMixer = null;
   vrmaTried = false;
   walkingUntil = 0;
+  pendingWalk = null;
   sitUntil = 0;
 
   loader.load(
@@ -1654,23 +1659,32 @@ function update(dt) {
 
   mouthWeight += (((talking || piperPlaying || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
 
-  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !vrmaMixer;
+  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !pendingWalk && !vrmaMixer;
   if (elapsed >= nextAliveAt && calmAlive) {
     if (Math.random() < 0.55) {
       const dir = Math.random() < 0.5 ? -1 : 1;
       const dx = dir * (70 + Math.random() * 170);
       const durationMs = Math.round(1800 + Math.abs(dx) * 12);
       walkDirValue = dir;
-      if (api.walkWindow) api.walkWindow({ dx, duration: durationMs });
-      walkingUntil = elapsed + durationMs / 1000;
-      nextAliveAt = walkingUntil + 15 + Math.random() * 25;
+      walkSpeedPx = Math.abs(dx) / (durationMs / 1000);
+      pendingWalk = { dx, durationMs, at: elapsed + 0.24 };
+      nextAliveAt = elapsed + durationMs / 1000 + 0.3 + 15 + Math.random() * 25;
     } else {
       sitUntil = elapsed + 7;
       nextAliveAt = sitUntil + 20 + Math.random() * 25;
     }
   }
+  if (pendingWalk && elapsed >= pendingWalk.at) {
+    const walk = pendingWalk;
+    pendingWalk = null;
+    walkPhase = 0;
+    if (api.walkWindow) api.walkWindow({ dx: walk.dx, duration: walk.durationMs });
+    walkingUntil = elapsed + walk.durationMs / 1000;
+  }
   const walkActive = elapsed < walkingUntil;
-  walkWeight += ((walkActive ? 1 : 0) - walkWeight) * Math.min(1, dt * 5);
+  const turning = Boolean(pendingWalk) || walkActive;
+  turnWeight += ((turning ? 1 : 0) - turnWeight) * Math.min(1, dt * (turning ? 9 : 5));
+  walkWeight += ((walkActive ? 1 : 0) - walkWeight) * Math.min(1, dt * (walkActive ? 7 : 6));
   dragWeight += ((dragging ? 1 : 0) - dragWeight) * Math.min(1, dt * 10);
   const sitAliveTarget = !walkActive && elapsed < sitUntil && dragWeight < 0.3 ? 1 : 0;
   sitAliveWeight += (sitAliveTarget - sitAliveWeight) * Math.min(1, dt * 2.2);
@@ -1770,15 +1784,26 @@ function update(dt) {
   }
 
   if (walkWeight > 0.001 && s < 0.5) {
-    const walkPhase = elapsed * 9;
+    const cadence = Math.min(10.5, Math.max(4.5, walkSpeedPx * 0.14));
+    walkPhase += dt * cadence;
+    const stride = Math.min(1.15, Math.max(0.55, walkSpeedPx / 85));
     const swing = Math.sin(walkPhase);
-    lulRx += (-0.05 + 0.5 * swing) * walkWeight;
-    rulRx += (-0.05 - 0.5 * swing) * walkWeight;
-    lllRx += (0.15 + 0.3 * Math.max(0, Math.sin(walkPhase + Math.PI / 2))) * walkWeight;
-    rllRx += (0.15 + 0.3 * Math.max(0, Math.sin(walkPhase + Math.PI / 2 + Math.PI))) * walkWeight;
-    luaRx += -0.35 * swing * walkWeight;
-    ruaRx += 0.35 * swing * walkWeight;
-    hipsDrop += -0.02 * Math.abs(swing) * walkWeight;
+    const swing2 = Math.sin(walkPhase + Math.PI);
+    const bob = Math.abs(Math.cos(walkPhase));
+    lulRx += (-0.04 + 0.52 * stride * swing) * walkWeight;
+    rulRx += (-0.04 + 0.52 * stride * swing2) * walkWeight;
+    lllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2))) * walkWeight;
+    rllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2 + Math.PI))) * walkWeight;
+    luaRx += -0.4 * stride * swing * walkWeight;
+    ruaRx += 0.4 * stride * swing2 * walkWeight;
+    llaRx += 0.15 * walkWeight;
+    rlaRx += 0.15 * walkWeight;
+    hipsRy += 0.09 * swing * walkWeight;
+    hipsRz += 0.055 * swing * walkWeight;
+    chestRy += -0.1 * swing * walkWeight;
+    spineRz += 0.03 * swing * walkWeight;
+    hipsDrop += -0.035 * bob * walkWeight;
+    headRx += 0.03 * Math.sin(walkPhase * 2) * walkWeight;
   }
 
   if (dragWeight > 0.001) {
@@ -1813,7 +1838,7 @@ function update(dt) {
   const mouthWave = Math.max(0, Math.sin(elapsed * 17) * 0.6 + Math.sin(elapsed * 9.3) * 0.4);
   setMouth(Math.min(1, mouthWeight * (0.15 + 0.65 * mouthWave)));
 
-  vrm.scene.rotation.y = baseRotationY + walkDirValue * (Math.PI / 2) * walkWeight;
+  vrm.scene.rotation.y = baseRotationY + walkDirValue * (Math.PI / 2) * turnWeight;
 
   if (vrmaMixer) {
     vrmaMixer.update(dt);
