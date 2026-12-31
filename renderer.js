@@ -1693,6 +1693,11 @@ let moodTargetHappy = 0;
 let moodTargetSad = 0;
 let moodTargetSurprised = 0;
 let moodUntil = 0;
+const VOWELS = ['aa', 'ih', 'ou', 'ee', 'oh'];
+const vowelWeights = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+let talkVowel = 'aa';
+let talkSwitchAt = 0;
+let talkPulse = 0.5;
 
 function update(dt) {
   elapsed += dt;
@@ -1947,8 +1952,30 @@ function update(dt) {
   setExpr('sad', Math.min(1, moodSad * 0.7 + tiredWeight * 0.15));
   setExpr('surprised', Math.min(1, moodSurprised * 0.6));
 
-  const mouthWave = Math.max(0, Math.sin(elapsed * 17) * 0.6 + Math.sin(elapsed * 9.3) * 0.4);
-  setMouth(Math.min(1, mouthWeight * (0.15 + 0.65 * mouthWave)));
+  const talkingNow = mouthWeight > 0.02;
+  if (talkingNow && elapsed >= talkSwitchAt) {
+    talkSwitchAt = elapsed + 0.11 + Math.random() * 0.1;
+    talkVowel = VOWELS[Math.floor(Math.random() * VOWELS.length)];
+    talkPulse = 0.35 + Math.random() * 0.55;
+  }
+  const talkWave = 0.5 + 0.5 * Math.sin(elapsed * 19 + Math.sin(elapsed * 7.1) * 2);
+  for (const vowel of VOWELS) {
+    const target = talkingNow && vowel === talkVowel ? mouthWeight * talkPulse * (0.45 + 0.55 * talkWave) : 0;
+    vowelWeights[vowel] += (target - vowelWeights[vowel]) * Math.min(1, dt * 18);
+    setExpr(vowel, Math.max(0, Math.min(1, vowelWeights[vowel])));
+  }
+
+  if (mouthWeight > 0.001) {
+    const talkEnv = mouthWeight * (1 - d * 0.5) * (1 - s);
+    headRx += (0.05 * Math.sin(elapsed * 6.1) + 0.03 * noise1(elapsed * 1.3 + 4.4)) * talkEnv;
+    headRz += 0.04 * noise1(elapsed * 0.9 + 14.2) * talkEnv;
+    const talkGesture = 0.5 + 0.5 * Math.sin(elapsed * 2.3 + 0.7);
+    ruaRz -= (0.25 + 0.3 * talkGesture + 0.1 * noise1(elapsed * 1.1)) * talkEnv;
+    rlaRz -= (0.25 + 0.35 * talkGesture) * talkEnv;
+    ruaRy += 0.2 * talkEnv;
+    luaRz += 0.15 * talkEnv * talkGesture;
+    llaRz += 0.2 * talkEnv * talkGesture;
+  }
 
   vrm.scene.rotation.y = baseRotationY + walkDirValue * (Math.PI / 2) * turnWeight;
 
