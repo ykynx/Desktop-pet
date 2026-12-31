@@ -214,6 +214,8 @@ let landStart = -1;
 let sitAliveWeight = 0;
 let vrmaMixer = null;
 let vrmaAction = null;
+let vrmaActions = [];
+let vrmaIndex = 0;
 let vrmaWeight = 0;
 let vrmaTried = false;
 let baseRotationY = 0;
@@ -1007,6 +1009,8 @@ function loadCharacter(url) {
   messageEl.textContent = 'Loading...';
   vrmaMixer = null;
   vrmaAction = null;
+  vrmaActions = [];
+  vrmaIndex = 0;
   vrmaWeight = 0;
   vrmaTried = false;
   walkingUntil = 0;
@@ -1116,30 +1120,57 @@ async function setupVrma() {
     const animationModule = await import('@pixiv/three-vrm-animation');
     const animLoader = new GLTFLoader();
     animLoader.register((parser) => new animationModule.VRMAnimationLoaderPlugin(parser));
-    animLoader.load(
-      `./assets/animations/${encodeURIComponent(names[0])}`,
-      (gltf) => {
-        try {
-          const list = gltf.userData.vrmAnimations;
-          if (!list || !list[0] || !vrm) return;
-          const clip = animationModule.createVRMAnimationClip(list[0], vrm);
-          vrmaMixer = new THREE.AnimationMixer(vrm.scene);
-          vrmaAction = vrmaMixer.clipAction(clip);
-          vrmaWeight = 0;
-          vrmaAction.setEffectiveWeight(0);
-          vrmaAction.play();
-          vrmaMixer.addEventListener('finished', () => {
-            if (vrmaAction) vrmaAction.reset().play();
-          });
-        } catch (error) {
-          vrmaMixer = null;
-        }
-      },
-      undefined,
-      () => {
-        vrmaMixer = null;
+    const loadOne = (name) => new Promise((resolve) => {
+      animLoader.load(
+        `./assets/animations/${encodeURIComponent(name)}`,
+        (gltf) => {
+          try {
+            const list = gltf.userData.vrmAnimations;
+            if (!list || !list[0] || !vrm) {
+              resolve(null);
+              return;
+            }
+            resolve(animationModule.createVRMAnimationClip(list[0], vrm));
+          } catch (error) {
+            resolve(null);
+          }
+        },
+        undefined,
+        () => resolve(null)
+      );
+    });
+    const clips = [];
+    for (const name of names.slice(0, 8)) {
+      const clip = await loadOne(name);
+      if (clip) clips.push(clip);
+    }
+    if (!clips.length || !vrm) return;
+    vrmaMixer = new THREE.AnimationMixer(vrm.scene);
+    vrmaActions = clips.map((clip) => vrmaMixer.clipAction(clip));
+    vrmaIndex = 0;
+    for (const action of vrmaActions) {
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    }
+    vrmaAction = vrmaActions[0];
+    vrmaWeight = 0;
+    vrmaAction.setEffectiveWeight(0);
+    vrmaAction.play();
+    vrmaMixer.addEventListener('finished', () => {
+      if (!vrmaActions.length) return;
+      const nextIndex = (vrmaIndex + 1) % vrmaActions.length;
+      const nextAction = vrmaActions[nextIndex];
+      const current = vrmaActions[vrmaIndex];
+      nextAction.reset().play();
+      if (current && nextAction !== current) {
+        nextAction.setEffectiveWeight(0);
+        current.crossFadeTo(nextAction, 0.4, false);
+      } else {
+        nextAction.setEffectiveWeight(1);
       }
-    );
+      vrmaIndex = nextIndex;
+      vrmaAction = nextAction;
+    });
   } catch (error) {
     vrmaMixer = null;
   }
@@ -2074,7 +2105,7 @@ function update(dt) {
 
   if (vrmaMixer) {
     vrmaWeight += (1 - vrmaWeight) * Math.min(1, dt * 2.2);
-    if (vrmaAction) vrmaAction.setEffectiveWeight(vrmaWeight);
+    if (vrmaAction && vrmaWeight < 0.999) vrmaAction.setEffectiveWeight(vrmaWeight);
     vrmaMixer.update(dt);
   } else {
     vrmaWeight += (0 - vrmaWeight) * Math.min(1, dt * 3);
