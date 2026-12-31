@@ -1,5 +1,7 @@
 # Desktop Companion
 
+<img src="assets/icon.png" alt="Desktop Companion icon" width="140" />
+
 ![Demo](docs/demo.gif)
 
 > Demo GIF placeholder: record a short clip and upload it as `docs/demo.gif` (see the recording guide in the project chat / release notes).

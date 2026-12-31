@@ -180,6 +180,16 @@ function writeLog(line) {
 }
 
 function createTrayIcon() {
+  try {
+    const iconPath = path.join(__dirname, 'assets', 'icon.png');
+    if (fs.existsSync(iconPath)) {
+      const image = nativeImage.createFromPath(iconPath);
+      if (!image.isEmpty()) return image.resize({ width: 16, height: 16 });
+    }
+  } catch (error) {
+    // Fall back to the drawn icon.
+  }
+
   const size = 32;
   const buffer = Buffer.alloc(size * size * 4);
   const center = (size - 1) / 2;
@@ -443,6 +453,7 @@ function createWindow() {
     skipTaskbar: true,
     alwaysOnTop: true,
     hasShadow: false,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -527,6 +538,7 @@ function createWelcomeWindow() {
     autoHideMenuBar: true,
     title: 'Welcome',
     backgroundColor: '#141420',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
