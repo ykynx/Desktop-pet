@@ -238,6 +238,18 @@ function captureRest(bone) {
   if (bone) restPose.set(bone, bone.quaternion.clone());
 }
 
+function hash1(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function noise1(t) {
+  const i = Math.floor(t);
+  const f = t - i;
+  const u = f * f * (3 - 2 * f);
+  return (hash1(i) * (1 - u) + hash1(i + 1) * u) * 2 - 1;
+}
+
 function applyOffset(bone, x, y, z) {
   if (!bone) return;
   const base = restPose.get(bone);
@@ -1004,6 +1016,14 @@ function loadCharacter(url) {
     bones.leftLowerLeg = humanoid.getNormalizedBoneNode('leftLowerLeg');
     bones.rightUpperLeg = humanoid.getNormalizedBoneNode('rightUpperLeg');
     bones.rightLowerLeg = humanoid.getNormalizedBoneNode('rightLowerLeg');
+    bones.leftIndexProximal = humanoid.getNormalizedBoneNode('leftIndexProximal');
+    bones.leftMiddleProximal = humanoid.getNormalizedBoneNode('leftMiddleProximal');
+    bones.leftRingProximal = humanoid.getNormalizedBoneNode('leftRingProximal');
+    bones.leftLittleProximal = humanoid.getNormalizedBoneNode('leftLittleProximal');
+    bones.rightIndexProximal = humanoid.getNormalizedBoneNode('rightIndexProximal');
+    bones.rightMiddleProximal = humanoid.getNormalizedBoneNode('rightMiddleProximal');
+    bones.rightRingProximal = humanoid.getNormalizedBoneNode('rightRingProximal');
+    bones.rightLittleProximal = humanoid.getNormalizedBoneNode('rightLittleProximal');
 
     Object.values(bones).forEach(captureRest);
 
@@ -1733,6 +1753,29 @@ function update(dt) {
   let rulRx = -1.5 * s, rulRy = 0, rulRz = -0.14 * s;
   let rllRx = 0.15 * s;
 
+  const nWeight = noise1(elapsed * 0.13 + 1.7);
+  const nHead = noise1(elapsed * 0.19 + 11.3);
+  const nHead2 = noise1(elapsed * 0.11 + 23.1);
+  const nArm = noise1(elapsed * 0.23 + 5.9);
+  const nArm2 = noise1(elapsed * 0.17 + 31.4);
+  const idleBase = (1 - s) * (1 - d) * (1 - w);
+  hipsRz += 0.045 * nWeight * idleBase;
+  spineRz += 0.028 * nWeight * idleBase;
+  spineRx += 0.012 * noise1(elapsed * 0.09 + 40.1) * idleBase;
+  lulRx += 0.035 * nWeight * idleBase;
+  rulRx += -0.035 * nWeight * idleBase;
+  lulRz += 0.02 * nWeight * idleBase;
+  rulRz += 0.02 * nWeight * idleBase;
+  headRz += 0.055 * nHead * idleBase;
+  headRy += 0.05 * nHead2 * idleBase;
+  neckRz += 0.02 * nHead * idleBase;
+  luaRz += 0.05 * nArm * idleBase;
+  ruaRz += 0.05 * nArm2 * idleBase;
+  llaRz += (0.16 + 0.05 * nArm) * idleBase;
+  rlaRz += (-0.16 + 0.05 * nArm2) * idleBase;
+  luaRx += 0.04 * nArm * idleBase;
+  ruaRx += 0.04 * nArm2 * idleBase;
+
   if (d > 0.001) {
     const groove = Math.sin(beatPhase * 0.5);
     const nod = Math.sin(beatPhase);
@@ -1860,6 +1903,18 @@ function update(dt) {
   applyOffset(bones.leftLowerLeg, lllRx, 0, 0);
   applyOffset(bones.rightUpperLeg, rulRx, rulRy, rulRz);
   applyOffset(bones.rightLowerLeg, rllRx, 0, 0);
+
+  const fingerA = 0.12 + 0.04 * noise1(elapsed * 0.9 + 3.3);
+  const fingerB = 0.12 + 0.04 * noise1(elapsed * 0.8 + 17.9);
+  const fingerC = 0.1 + 0.04 * noise1(elapsed * 0.7 + 27.1);
+  applyOffset(bones.leftIndexProximal, fingerA, 0, 0.12);
+  applyOffset(bones.leftMiddleProximal, fingerB, 0, 0.14);
+  applyOffset(bones.leftRingProximal, fingerC, 0, 0.16);
+  applyOffset(bones.leftLittleProximal, fingerA, 0, 0.18);
+  applyOffset(bones.rightIndexProximal, fingerA, 0, -0.12);
+  applyOffset(bones.rightMiddleProximal, fingerB, 0, -0.14);
+  applyOffset(bones.rightRingProximal, fingerC, 0, -0.16);
+  applyOffset(bones.rightLittleProximal, fingerA, 0, -0.18);
   }
 
   vrm.update(dt);
