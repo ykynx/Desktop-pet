@@ -181,6 +181,7 @@ let walkSpeedPx = 0;
 let turnWeight = 0;
 let pendingWalk = null;
 let sitUntil = 0;
+let landStart = -1;
 let sitAliveWeight = 0;
 let vrmaMixer = null;
 let vrmaTried = false;
@@ -1200,6 +1201,7 @@ window.addEventListener('mouseup', (event) => {
   dragging = false;
   document.body.style.cursor = overBody ? 'grab' : 'default';
   api.dragEnd();
+  landStart = elapsed;
   if (api.dropWindow) api.dropWindow();
 
   if (pressOnBody) {
@@ -1905,6 +1907,28 @@ function update(dt) {
     rllRx += (0.45 + 0.2 * Math.sin(elapsed * 8 + 1)) * dragWeight;
     luaRz += 0.5 * dragWeight;
     ruaRz += -0.5 * dragWeight;
+    hipsRy += 0.1 * Math.sin(elapsed * 3.1) * dragWeight;
+    hipsRx += 0.06 * Math.sin(elapsed * 4.3) * dragWeight;
+    headRx += 0.08 * Math.sin(elapsed * 5.2) * dragWeight;
+  }
+
+  if (landStart >= 0) {
+    const landT = elapsed - landStart;
+    if (landT > 0.6) {
+      landStart = -1;
+    } else {
+      const bounce = Math.exp(-landT * 6) * Math.sin(landT * 22);
+      const bend = Math.max(0, bounce);
+      hipsDrop += -0.24 * bend;
+      lulRx += -0.5 * bend;
+      rulRx += -0.5 * bend;
+      lllRx += 1.0 * bend;
+      rllRx += 1.0 * bend;
+      spineRx += 0.16 * bend;
+      headRx += 0.18 * bend + 0.12 * Math.exp(-landT * 4) * Math.sin(landT * 16);
+      luaRz += 0.35 * bend;
+      ruaRz += -0.35 * bend;
+    }
   }
 
   lookTarget.position.set((p.x + saccadeOffset.x) * 2.2, headWorldY + (p.y + saccadeOffset.y) * 1.4, 1.6);
