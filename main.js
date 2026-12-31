@@ -60,14 +60,18 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.vrm': 'model/gltf-binary',
   '.glb': 'model/gltf-binary',
-  '.bin': 'application/octet-stream'
+  '.bin': 'application/octet-stream',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4'
 };
 
 const DEFAULT_SETTINGS = {
   provider: 'ollama',
   baseUrl: 'http://localhost:11434/v1',
   model: 'llama3.2',
-  language: 'ar',
+  language: 'en',
   personality: '',
   appsText: DEFAULT_APPS_TEXT,
   scale: 1,
@@ -261,7 +265,7 @@ function buildTrayMenu() {
     { type: 'separator' },
     {
       label: 'Exit',
-      click: () => app.quit()
+      click: () => quitWithBye()
     }
   ]);
 }
@@ -634,6 +638,9 @@ function loadSettings() {
     nightSleepy: stored.nightSleepy !== false,
     activeCharacter: typeof stored.activeCharacter === 'string' ? stored.activeCharacter : '',
     piperDir: typeof stored.piperDir === 'string' && stored.piperDir ? stored.piperDir : '',
+    clipVolume: Number.isFinite(stored.clipVolume) ? Math.min(1, Math.max(0, stored.clipVolume)) : 0.9,
+    clipMuted: stored.clipMuted === true,
+    talkLess: stored.talkLess === true,
     voiceProfiles: sanitizeVoiceProfiles(stored.voiceProfiles)
   };
 }
@@ -1222,6 +1229,9 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const nightSleepy = payload && typeof payload.nightSleepy === 'boolean' ? payload.nightSleepy : current.nightSleepy;
   const activeCharacter = payload && typeof payload.activeCharacter === 'string' ? payload.activeCharacter : current.activeCharacter;
   const piperDir = payload && typeof payload.piperDir === 'string' ? payload.piperDir : current.piperDir;
+  const clipVolume = payload && Number.isFinite(payload.clipVolume) ? Math.min(1, Math.max(0, payload.clipVolume)) : current.clipVolume;
+  const clipMuted = payload && typeof payload.clipMuted === 'boolean' ? payload.clipMuted : current.clipMuted;
+  const talkLess = payload && typeof payload.talkLess === 'boolean' ? payload.talkLess : current.talkLess;
   const voiceProfiles = payload && payload.voiceProfiles && typeof payload.voiceProfiles === 'object'
     ? sanitizeVoiceProfiles(payload.voiceProfiles)
     : current.voiceProfiles;
@@ -1246,6 +1256,9 @@ ipcMain.handle('settings:save', (_event, payload) => {
       nightSleepy,
       activeCharacter,
       piperDir,
+      clipVolume,
+      clipMuted,
+      talkLess,
       voiceProfiles
     });
     if (payload && payload.removeKey) removeApiKey(provider);
@@ -1910,7 +1923,7 @@ ipcMain.on('window:hide', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
 });
 
-ipcMain.on('app:quit', () => app.quit());
+ipcMain.on('app:quit', () => quitWithBye());
 
 let walkTimer = null;
 
@@ -1994,11 +2007,66 @@ ipcMain.handle('animations:list', () => {
   }
 });
 
+ipcMain.handle('voices:list', () => {
+  try {
+    const folder = path.join(__dirname, 'assets', 'voices');
+    if (!fs.existsSync(folder)) return { clips: [] };
+    const names = fs.readdirSync(folder);
+    const media = names.filter((name) => /\.(wav|mp3|ogg|m4a)$/i.test(name)).sort();
+    let manifest = {};
+    try {
+      if (names.includes('manifest.json')) {
+        const parsed = JSON.parse(fs.readFileSync(path.join(folder, 'manifest.json'), 'utf8'));
+        if (parsed && typeof parsed === 'object') manifest = parsed;
+      }
+    } catch (error) {
+      manifest = {};
+    }
+    for (const lineFile of ['lines.txt', 'subtitles.txt']) {
+      try {
+        const file = path.join(folder, lineFile);
+        if (!fs.existsSync(file)) continue;
+        for (const rawLine of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const sep = line.indexOf('|');
+          if (sep > 0) {
+            const key = line.slice(0, sep).trim();
+            const text = line.slice(sep + 1).trim();
+            manifest[key] = text;
+            manifest[key.replace(/\.(wav|mp3|ogg|m4a)$/i, '')] = text;
+          }
+        }
+      } catch (error) {
+        // Ignore optional subtitle files.
+      }
+    }
+    const clips = media.map((file) => {
+      const base = file.replace(/\.(wav|mp3|ogg|m4a)$/i, '');
+      const text = manifest[file] || manifest[base] || '';
+      return { file, text: typeof text === 'string' ? text : '' };
+    });
+    return { clips };
+  } catch (error) {
+    return { clips: [] };
+  }
+});
+
+let quittingWithBye = false;
+
+function quitWithBye() {
+  if (quittingWithBye) return;
+  quittingWithBye = true;
+  send('play-clip', { group: 'bye' });
+  setTimeout(() => app.quit(), 1300);
+}
+
 let cursorTimer = null;
 let lastCursorSent = '';
 
 let dailyTimer = null;
 let lastGreetingDate = '';
+let lastFoodDate = '';
 let lastWaterAt = Date.now();
 let lastBreakAt = Date.now();
 
@@ -2024,6 +2092,10 @@ function startDailyWatch() {
         if (settings.breakReminders && current - lastBreakAt >= 45 * 60 * 1000) {
           lastBreakAt = current;
           send('daily:message', { kind: 'break' });
+        }
+        if (settings.waterReminders && hour >= 12 && hour < 14 && lastFoodDate !== dateKey) {
+          lastFoodDate = dateKey;
+          send('daily:message', { kind: 'food' });
         }
       }
     } catch (error) {

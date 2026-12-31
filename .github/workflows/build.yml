@@ -29,6 +29,18 @@ jobs:
           $version = "1.0.${{ github.run_number }}"
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2));" $version
 
+      - name: Extract voice clips
+        shell: pwsh
+        run: |
+          if (Test-Path assets/voices.zip) {
+            $tmp = Join-Path $env:RUNNER_TEMP "voices_tmp"
+            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+            Expand-Archive -Path assets/voices.zip -DestinationPath $tmp -Force
+            New-Item -ItemType Directory -Force -Path assets/voices | Out-Null
+            Get-ChildItem -Path $tmp -Recurse -File | Where-Object { $_.Extension -match '^\.(wav|mp3|ogg|m4a)$' -or $_.Name -match '^(manifest\.json|lines\.txt|subtitles\.txt)$' } | ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path assets/voices $_.Name) -Force }
+            Write-Host ("Voice clips: " + (Get-ChildItem assets/voices -File | Measure-Object).Count)
+          }
+
       - name: Build NSIS installer
         run: npx electron-builder --win nsis --x64 --publish never
         env:

@@ -45,6 +45,12 @@ const chooseVrmButton = document.getElementById('chooseVrmButton');
 const voiceEnabledEl = document.getElementById('voiceEnabled');
 const voiceVolumeEl = document.getElementById('voiceVolume');
 const voiceVolumeValueEl = document.getElementById('voiceVolumeValue');
+const clipVolumeEl = document.getElementById('clipVolume');
+const clipVolumeValueEl = document.getElementById('clipVolumeValue');
+const clipMutedEl = document.getElementById('clipMuted');
+const talkLessEl = document.getElementById('talkLess');
+const subtitleEl = document.getElementById('subtitle');
+const subtitleTextEl = document.getElementById('subtitleText');
 const voiceSelectEl = document.getElementById('voiceSelect');
 const voicePitchEl = document.getElementById('voicePitch');
 const voicePitchValueEl = document.getElementById('voicePitchValue');
@@ -242,12 +248,143 @@ let lastVoiceWarnAt = 0;
 let currentPiperVoicePath = '';
 let piperAudio = null;
 let piperPlaying = false;
+let clipVolume = 0.9;
+let clipMuted = false;
+let talkLess = false;
+let voiceClips = [];
+let clipGroups = {};
+let clipAudioCtx = null;
+let currentClip = null;
+let clipMouthLevel = 0;
+let lastClipFile = '';
+let lastClipByKey = {};
+let lastSpontaneousAt = -999;
+let prevDancing = false;
+let subtitleTimer = null;
 
 const DAILY_TEXT = {
-  ar: { morning: 'صباح الخير! أتمنى لك يوماً جميلاً.', water: 'حان وقت شرب الماء!', break: 'خذ استراحة قصيرة وتحرّك قليلاً.' },
-  fr: { morning: 'Bonjour ! Passe une belle journée.', water: "C'est l'heure de boire de l'eau !", break: 'Prends une petite pause et étire-toi.' },
-  en: { morning: 'Good morning! Have a lovely day.', water: 'Time to drink some water!', break: 'Take a short break and stretch a little.' }
+  ar: { morning: 'صباح الخير! أتمنى لك يوماً جميلاً.', water: 'حان وقت شرب الماء!', break: 'خذ استراحة قصيرة وتحرّك قليلاً.', food: 'حان وقت الأكل!' },
+  fr: { morning: 'Bonjour ! Passe une belle journée.', water: "C'est l'heure de boire de l'eau !", break: 'Prends une petite pause et étire-toi.', food: "C'est l'heure de manger !" },
+  en: { morning: 'Good morning! Have a lovely day.', water: 'Time to drink some water!', break: 'Take a short break and stretch a little.', food: "It's time to eat something!" }
 };
+
+function showSubtitle(text) {
+  if (!text) return;
+  subtitleTextEl.textContent = text;
+  subtitleEl.classList.remove('hidden');
+  if (subtitleTimer) clearTimeout(subtitleTimer);
+  subtitleTimer = setTimeout(() => {
+    subtitleEl.classList.add('hidden');
+    subtitleTimer = null;
+  }, 5000);
+}
+
+function hideSubtitle() {
+  subtitleEl.classList.add('hidden');
+  if (subtitleTimer) {
+    clearTimeout(subtitleTimer);
+    subtitleTimer = null;
+  }
+}
+
+function stopCurrentClip() {
+  if (currentClip) {
+    try {
+      currentClip.audio.onended = null;
+      currentClip.audio.onerror = null;
+      currentClip.audio.pause();
+    } catch (error) {
+      // Ignore stop errors.
+    }
+    currentClip = null;
+  }
+  clipMouthLevel = 0;
+  hideSubtitle();
+}
+
+function parseClipGroups(clips) {
+  clipGroups = {};
+  for (const clip of clips) {
+    if (!clip || typeof clip.file !== 'string') continue;
+    const base = clip.file.replace(/\.(wav|mp3|ogg|m4a)$/i, '');
+    const match = base.match(/^(.+)_(\d+)$/);
+    const group = (match ? match[1] : base).toLowerCase();
+    if (!clipGroups[group]) clipGroups[group] = [];
+    clipGroups[group].push(clip);
+  }
+}
+
+async function loadVoiceClips() {
+  if (!api.getVoiceClips) return;
+  let clips = [];
+  try {
+    const data = await api.getVoiceClips();
+    clips = data && Array.isArray(data.clips) ? data.clips : [];
+  } catch (error) {
+    clips = [];
+  }
+  voiceClips = clips;
+  parseClipGroups(clips);
+}
+
+function playEventClip(groups, key, cooldownMs) {
+  if (!voiceClips.length) return false;
+  const now = performance.now();
+  const cooldownKey = key || String(groups);
+  if (cooldownMs && lastClipByKey[cooldownKey] && now - lastClipByKey[cooldownKey] < cooldownMs) return false;
+  const list = Array.isArray(groups) ? groups : [groups];
+  for (const group of list) {
+    const items = clipGroups[String(group).toLowerCase()];
+    if (!items || !items.length) continue;
+    let pool = items.filter((item) => item.file !== lastClipFile);
+    if (!pool.length) pool = items;
+    const entry = pool[Math.floor(Math.random() * pool.length)];
+    lastClipByKey[cooldownKey] = now;
+    playClipFile(entry);
+    return true;
+  }
+  return false;
+}
+
+function playClipFile(entry) {
+  if (!entry) return false;
+  if (clipMuted || clipVolume <= 0) {
+    if (entry.text) showSubtitle(entry.text);
+    return true;
+  }
+  stopCurrentClip();
+  try {
+    const audio = new Audio(`./assets/voices/${encodeURIComponent(entry.file)}`);
+    audio.volume = Math.min(1, Math.max(0, clipVolume));
+    let analyser = null;
+    let data = null;
+    try {
+      if (!clipAudioCtx) clipAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (clipAudioCtx.state === 'suspended') clipAudioCtx.resume().catch(() => {});
+      const source = clipAudioCtx.createMediaElementSource(audio);
+      analyser = clipAudioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      analyser.connect(clipAudioCtx.destination);
+      data = new Uint8Array(analyser.fftSize);
+    } catch (error) {
+      analyser = null;
+      data = null;
+    }
+    currentClip = { audio, analyser, data, entry };
+    lastClipFile = entry.file;
+    if (entry.text) showSubtitle(entry.text);
+    const finish = () => {
+      if (currentClip && currentClip.audio === audio) stopCurrentClip();
+    };
+    audio.onended = finish;
+    audio.onerror = finish;
+    audio.play().catch(() => finish());
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
 
 let clickTimer = null;
 let pressScreenX = 0;
@@ -594,6 +731,14 @@ async function openSettings() {
     waterRemindersEl.checked = settings.waterReminders !== false;
     breakRemindersEl.checked = settings.breakReminders !== false;
     nightSleepyEl.checked = settings.nightSleepy !== false;
+    clipVolume = Number.isFinite(settings.clipVolume) ? settings.clipVolume : 0.9;
+    clipMuted = settings.clipMuted === true;
+    talkLess = settings.talkLess === true;
+    clipVolumeEl.value = String(clipVolume);
+    clipVolumeValueEl.textContent = `${Math.round(clipVolume * 100)}%`;
+    clipMutedEl.checked = clipMuted;
+    talkLessEl.checked = talkLess;
+    stopCurrentClip();
     voiceProfiles = settings.voiceProfiles && typeof settings.voiceProfiles === 'object' ? settings.voiceProfiles : {};
     try {
       const data = await api.getCharacters();
@@ -642,6 +787,8 @@ async function sendChat() {
   }
   if (keyword && keyword.handled) return;
 
+  if (voiceClips.length) playEventClip(['think'], 'chat-think', 2500);
+
   const bubble = addMessage('bot', '…');
   currentBotBubble = bubble;
   sending = true;
@@ -676,7 +823,14 @@ async function sendChat() {
     if (bubble.textContent === '…') bubble.textContent = '';
     if (!result.stopped && bubble.textContent) {
       detectMood(bubble.textContent);
-      speakReply(bubble.textContent);
+      if (voiceClips.length) {
+        if (moodTargetSurprised > 0) playEventClip(['surprised', 'laugh', 'happy'], 'chat-reply', 1500);
+        else if (moodTargetSad > 0) playEventClip(['sad', 'think'], 'chat-reply', 1500);
+        else if (moodTargetHappy > 0) playEventClip([Math.random() < 0.5 ? 'laugh' : 'happy', 'cheer', 'compliment'], 'chat-reply', 1500);
+        else playEventClip(['compliment', 'done', 'yes', 'think'], 'chat-reply', 1500);
+      } else {
+        speakReply(bubble.textContent);
+      }
     }
   } else {
     bubble.className = 'msg bot error';
@@ -732,6 +886,10 @@ scaleSliderEl.addEventListener('input', () => {
 
 voiceVolumeEl.addEventListener('input', () => {
   voiceVolumeValueEl.textContent = `${Math.round(parseFloat(voiceVolumeEl.value) * 100)}%`;
+});
+
+clipVolumeEl.addEventListener('input', () => {
+  clipVolumeValueEl.textContent = `${Math.round(parseFloat(clipVolumeEl.value) * 100)}%`;
 });
 
 voicePitchEl.addEventListener('input', () => {
@@ -870,6 +1028,9 @@ saveSettingsButton.addEventListener('click', async () => {
     waterReminders: waterRemindersEl.checked,
     breakReminders: breakRemindersEl.checked,
     nightSleepy: nightSleepyEl.checked,
+    clipVolume: parseFloat(clipVolumeEl.value),
+    clipMuted: clipMutedEl.checked,
+    talkLess: talkLessEl.checked,
     voiceProfiles,
     apiKey: apiKeyEl.value
   };
@@ -890,6 +1051,10 @@ saveSettingsButton.addEventListener('click', async () => {
   voiceEnabled = voiceEnabledEl.checked;
   voiceVolume = parseFloat(voiceVolumeEl.value);
   nightSleepyEnabled = nightSleepyEl.checked;
+  clipVolume = parseFloat(clipVolumeEl.value);
+  clipMuted = clipMutedEl.checked;
+  talkLess = talkLessEl.checked;
+  if (clipMuted) stopCurrentClip();
   setRtl(languageEl.value);
   setTimeout(() => {
     settingsView.classList.add('hidden');
@@ -1229,6 +1394,7 @@ window.addEventListener('mousemove', (event) => {
         strokeCooldownUntil = now + 2500;
         strokeCount = 0;
         strokeDir = 0;
+        playEventClip(['happy', 'laugh', 'cheer'], 'stroke', 2500);
       }
     }
     strokeLastX = event.clientX;
@@ -1264,6 +1430,7 @@ window.addEventListener('mousedown', (event) => {
   dragging = true;
   document.body.style.cursor = 'grabbing';
   api.dragStart();
+  playEventClip(['pickup', 'surprised'], 'pickup', 1200);
 });
 
 window.addEventListener('mouseup', (event) => {
@@ -1273,6 +1440,7 @@ window.addEventListener('mouseup', (event) => {
   api.dragEnd();
   landStart = elapsed;
   if (api.dropWindow) api.dropWindow();
+  setTimeout(() => playEventClip(['land'], 'land', 500), 200);
 
   if (pressOnBody) {
     pressOnBody = false;
@@ -1281,6 +1449,7 @@ window.addEventListener('mouseup', (event) => {
     if (moved < 5 && held < 400) {
       clickTimer = setTimeout(() => {
         clickTimer = null;
+        playEventClip(['hello', 'wave'], 'click', talkLess ? 120000 : 45000);
         openChat();
       }, 230);
     }
@@ -1293,6 +1462,7 @@ window.addEventListener('dblclick', (event) => {
   ensureAudioWatch();
   if (!vrm || !overBody || !reactions.wave) return;
   waveUntil = elapsed + 1.7;
+  playEventClip(['wave', 'hello', 'happy'], 'wave', 1200);
 });
 
 window.addEventListener('blur', () => {
@@ -1392,7 +1562,10 @@ buttonMenuEl.addEventListener('click', (event) => {
   else if (action === 'dance') forcedDanceUntil = elapsed + 8;
   else if (action === 'wave') waveUntil = elapsed + 1.7;
   else if (action === 'sleep') forcedSleepUntil = elapsed + 20;
-  else if (action === 'game') showView('game');
+  else if (action === 'game') {
+    showView('game');
+    playEventClip(['game_start'], 'game-start', 1000);
+  }
   else if (action === 'screenshot') runMenuPcAction({ action: 'take_screenshot' });
   else if (action === 'media') runMenuPcAction({ action: 'media_play_pause' });
   else if (action === 'characters') openCharactersPanel();
@@ -1436,7 +1609,13 @@ function playRps(playerPick) {
   gameResultEl.textContent = `${text.you}: ${text[playerPick]} - ${text.me}: ${text[myPick]} - ${verdict}`;
   if (outcome === 'lose') waveUntil = elapsed + 1.7;
   else if (outcome === 'win') happyUntil = elapsed + 2.5;
-  if (voiceEnabled) speakReply(verdict);
+  if (voiceClips.length) {
+    if (outcome === 'win') playEventClip(['game_lose'], 'rps', 600);
+    else if (outcome === 'lose') playEventClip(['game_win', 'cheer'], 'rps', 600);
+    else playEventClip(['game_draw'], 'rps', 600);
+  } else if (voiceEnabled) {
+    speakReply(verdict);
+  }
 }
 
 for (const button of rpsButtons) {
@@ -1550,6 +1729,14 @@ if (api && api.onChatChunk) {
 if (api && api.onPcMessage) {
   api.onPcMessage((text) => {
     if (typeof text !== 'string' || !text) return;
+    if (voiceClips.length) {
+      if (/^Timer set/i.test(text)) playEventClip(['study', 'yes'], 'pc', 800);
+      else if (/^Timer finished/i.test(text)) playEventClip(['timer', 'done'], 'pc', 800);
+      else if (/^Screenshot/i.test(text)) playEventClip(['screenshot', 'done'], 'pc', 800);
+      else if (/^cancel/i.test(text)) playEventClip(['cancel'], 'pc', 800);
+      else if (/(could not|failed|not in your allowed|not found|invalid|error|cancelled)/i.test(text)) playEventClip(['error', 'cancel'], 'pc', 800);
+      else playEventClip(['yes', 'done'], 'pc', 800);
+    }
     if (chatOpen) addMessage('bot', text);
     else showToast(text);
   });
@@ -1583,6 +1770,7 @@ if (api && api.onPcConfirm) {
     card.append(label, row);
     messagesEl.appendChild(card);
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    playEventClip(['confirm'], 'confirm', 800);
 
     const finish = async (ok) => {
       yesButton.disabled = true;
@@ -1607,6 +1795,13 @@ if (api && api.onPcConfirm) {
 if (api && api.onTimerDone) {
   api.onTimerDone(() => {
     waveUntil = elapsed + 1.7;
+    playEventClip(['timer', 'done'], 'timer-done', 500);
+  });
+}
+
+if (api && api.onPlayClip) {
+  api.onPlayClip((payload) => {
+    if (payload && payload.group) playEventClip([payload.group], 'external', 0);
   });
 }
 
@@ -1629,8 +1824,17 @@ if (api && api.onDailyMessage) {
     if (!payload || !payload.kind) return;
     const texts = DAILY_TEXT[language] || DAILY_TEXT.en;
     const text = texts[payload.kind];
-    if (!text) return;
-    showToast(text);
+    if (text) showToast(text);
+    const hour = new Date().getHours();
+    if (payload.kind === 'morning') {
+      playEventClip([hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : hour < 22 ? 'evening' : 'night', 'hello'], 'daily', 5000);
+    } else if (payload.kind === 'water') {
+      playEventClip(['water'], 'daily', 5000);
+    } else if (payload.kind === 'break') {
+      playEventClip(['break', 'stretch'], 'daily', 5000);
+    } else if (payload.kind === 'food') {
+      playEventClip(['food'], 'daily', 5000);
+    }
     waveUntil = elapsed + 1.7;
     happyUntil = elapsed + 2;
   });
@@ -1663,8 +1867,19 @@ function startWithSettings(settings) {
     voiceVolume = Number.isFinite(settings.voiceVolume) ? settings.voiceVolume : 1;
     nightSleepyEnabled = settings.nightSleepy !== false;
     voiceProfiles = settings.voiceProfiles && typeof settings.voiceProfiles === 'object' ? settings.voiceProfiles : {};
+    clipVolume = Number.isFinite(settings.clipVolume) ? settings.clipVolume : 0.9;
+    clipMuted = settings.clipMuted === true;
+    talkLess = settings.talkLess === true;
   }
   refreshVoices();
+  loadVoiceClips().then(() => {
+    if (!voiceClips.length) return;
+    playEventClip(['welcome', 'hello'], 'startup', 999999);
+    setTimeout(() => {
+      const h = new Date().getHours();
+      playEventClip([h < 12 ? 'morning' : h < 17 ? 'afternoon' : h < 22 ? 'evening' : 'night', 'hello'], 'startup-time', 999999);
+    }, 2600);
+  });
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
   if (api && api.getCharacters) {
     api.getCharacters()
@@ -1781,8 +1996,23 @@ function update(dt) {
 
   updateAudio(dt);
 
+  if (currentClip && currentClip.analyser && currentClip.data) {
+    currentClip.analyser.getByteTimeDomainData(currentClip.data);
+    let clipSum = 0;
+    for (let i = 0; i < currentClip.data.length; i++) {
+      const cv = (currentClip.data[i] - 128) / 128;
+      clipSum += cv * cv;
+    }
+    const clipRms = Math.sqrt(clipSum / currentClip.data.length);
+    clipMouthLevel += (Math.min(1, clipRms * 3.6) - clipMouthLevel) * Math.min(1, dt * 18);
+  } else {
+    clipMouthLevel += (0 - clipMouthLevel) * Math.min(1, dt * 10);
+  }
+
   const musicPlaying = reactions.dance && (danceTarget || elapsed < forcedDanceUntil);
   danceWeight += ((musicPlaying ? 1 : 0) - danceWeight) * Math.min(1, dt * 4);
+  if (musicPlaying && !prevDancing && voiceClips.length) playEventClip(['dance', 'happy'], 'dance', 8000);
+  prevDancing = musicPlaying;
 
   const wantSleep = (reactions.sleep && idleActive && !musicPlaying) || elapsed < forcedSleepUntil;
   sleepWeight += ((wantSleep ? 1 : 0) - sleepWeight) * Math.min(1, dt * 2.2);
@@ -1797,7 +2027,9 @@ function update(dt) {
   const happyBoost = elapsed < happyUntil ? 0.6 : 0;
   happyWeight += ((waving ? 0.55 : 0) + happyBoost + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
 
-  mouthWeight += (((talking || piperPlaying || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending))) ? 1 : 0) - mouthWeight) * Math.min(1, dt * 8);
+  const ttsSpeaking = talking || piperPlaying || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+  const mouthTarget = Math.max(ttsSpeaking ? 1 : 0, clipMouthLevel);
+  mouthWeight += (mouthTarget - mouthWeight) * Math.min(1, dt * 14);
 
   const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !pendingWalk && !vrmaMixer;
   if (elapsed >= nextAliveAt && calmAlive) {
@@ -1828,6 +2060,16 @@ function update(dt) {
   dragWeight += ((dragging ? 1 : 0) - dragWeight) * Math.min(1, dt * 10);
   const sitAliveTarget = !walkActive && elapsed < sitUntil && dragWeight < 0.3 ? 1 : 0;
   sitAliveWeight += (sitAliveTarget - sitAliveWeight) * Math.min(1, dt * 2.2);
+
+  const spontaneousGap = talkLess ? 420 : 200;
+  if (voiceClips.length && !currentClip && !chatOpen && !dragging && sleepWeight < 0.2 && danceWeight < 0.2 && elapsed - lastSpontaneousAt > spontaneousGap + Math.random() * 120) {
+    lastSpontaneousAt = elapsed;
+    if (nightNow || tiredWeight > 0.5) {
+      playEventClip(['sleepy', 'think'], 'spontaneous');
+    } else {
+      playEventClip([Math.random() < 0.5 ? 'bored' : 'think', 'happy', 'bored', 'think'], 'spontaneous');
+    }
+  }
 
   const s = Math.max(sleepWeight, sitAliveWeight);
   const t = tiredWeight;

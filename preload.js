@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('companion', {
   walkWindow: (payload) => ipcRenderer.send('alive:walk', payload),
   dropWindow: () => ipcRenderer.send('window:drop'),
   getAnimations: () => ipcRenderer.invoke('animations:list'),
+  getVoiceClips: () => ipcRenderer.invoke('voices:list'),
+  onPlayClip: (callback) => ipcRenderer.on('play-clip', (_event, payload) => callback(payload)),
   onGlobalPointer: (callback) => ipcRenderer.on('global-pointer', (_event, value) => callback(value)),
   onWalkDone: (callback) => ipcRenderer.on('alive:walk-done', () => callback()),
   onDailyMessage: (callback) => ipcRenderer.on('daily:message', (_event, payload) => callback(payload)),
