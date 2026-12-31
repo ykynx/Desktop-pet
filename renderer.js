@@ -118,13 +118,42 @@ renderer.setClearColor(0x000000, 0);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(22, ASPECT, 0.05, 30);
 
-scene.add(new THREE.AmbientLight(0xffffff, 1.6));
-const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+scene.add(new THREE.AmbientLight(0xffffff, 1.15));
+scene.add(new THREE.HemisphereLight(0xfff5f8, 0x30364a, 0.9));
+const keyLight = new THREE.DirectionalLight(0xfff2e6, 1.5);
 keyLight.position.set(1.2, 2.4, 3);
 scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0xffe6f2, 0.7);
-rimLight.position.set(-2, 1.6, -1.5);
+const rimLight = new THREE.DirectionalLight(0xffd6ec, 1.15);
+rimLight.position.set(-1.8, 2.2, -2.2);
 scene.add(rimLight);
+const fillLight = new THREE.DirectionalLight(0xcfe0ff, 0.35);
+fillLight.position.set(-1.5, 0.6, 2.5);
+scene.add(fillLight);
+
+function createContactShadow() {
+  const size = 128;
+  const shadowCanvas = document.createElement('canvas');
+  shadowCanvas.width = size;
+  shadowCanvas.height = size;
+  const ctx = shadowCanvas.getContext('2d');
+  if (!ctx) return null;
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, 'rgba(0,0,0,0.5)');
+  gradient.addColorStop(0.55, 'rgba(0,0,0,0.25)');
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(shadowCanvas);
+  const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0.8 });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.scale.set(0.95, 0.6, 1);
+  mesh.position.set(0, 0.015, 0.05);
+  return mesh;
+}
+
+const contactShadow = createContactShadow();
+if (contactShadow) scene.add(contactShadow);
 
 const lookTarget = new THREE.Object3D();
 scene.add(lookTarget);
