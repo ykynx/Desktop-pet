@@ -128,6 +128,7 @@ scene.add(rimLight);
 
 const lookTarget = new THREE.Object3D();
 scene.add(lookTarget);
+const slowPointer = new THREE.Vector2(0, 0);
 
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2(0, 0);
@@ -639,7 +640,10 @@ async function sendChat() {
 
   if (result && result.ok) {
     if (bubble.textContent === '…') bubble.textContent = '';
-    if (!result.stopped && bubble.textContent) speakReply(bubble.textContent);
+    if (!result.stopped && bubble.textContent) {
+      detectMood(bubble.textContent);
+      speakReply(bubble.textContent);
+    }
   } else {
     bubble.className = 'msg bot error';
     bubble.textContent = (result && result.error) || 'Something went wrong.';
@@ -1637,6 +1641,31 @@ function setHappy(value) {
   }
 }
 
+function setExpr(name, value) {
+  const manager = vrm && vrm.expressionManager;
+  if (!manager) return;
+  try {
+    manager.setValue(name, value);
+  } catch (error) {
+    // Expression not available on this model.
+  }
+}
+
+function detectMood(text) {
+  const t = String(text || '').toLowerCase();
+  let happy = 0;
+  let sad = 0;
+  let surprised = 0;
+  if (/(haha|hehe|yay|love|lovely|great|awesome|happy|wonderful|fun|سعيد|رائع|جميل|أحب|احب|ههه|ممتاز|فرح|chouette|super|génial|heureu)/.test(t)) happy = 1;
+  if (/(sorry|sad|unfortunately|cry|miss|حزين|آسف|اسف|للأسف|زعلان|désolé|triste)/.test(t)) sad = 1;
+  if (/(wow|what\?|really\?|amazing|unbelievable|واو|عجيب|ماذا|لا أصدق|incroyable|vraiment)/.test(t)) surprised = 1;
+  if (!happy && !sad && !surprised && t.includes('!')) surprised = 0.5;
+  moodTargetHappy = happy;
+  moodTargetSad = sad;
+  moodTargetSurprised = surprised;
+  moodUntil = elapsed + Math.max(4, String(text || '').length * 0.08);
+}
+
 function setMouth(value) {
   const manager = vrm && vrm.expressionManager;
   if (!manager) return;
@@ -1652,12 +1681,26 @@ let breathPhase = 0;
 let beatPhase = 0;
 let nextBlinkTime = 2.5 + Math.random() * 3;
 let blinkStartTime = -1;
+let blinkSecondAt = -1;
+let nextSaccadeAt = 1 + Math.random() * 2;
+let saccadeUntil = 0;
+const saccadeOffset = new THREE.Vector2(0, 0);
+const saccadeTarget = new THREE.Vector2(0, 0);
+let moodHappy = 0;
+let moodSad = 0;
+let moodSurprised = 0;
+let moodTargetHappy = 0;
+let moodTargetSad = 0;
+let moodTargetSurprised = 0;
+let moodUntil = 0;
 
 function update(dt) {
   elapsed += dt;
 
-  smoothPointer.lerp(screenPointer, 1 - Math.exp(-dt * 10));
+  smoothPointer.lerp(screenPointer, 1 - Math.exp(-dt * 16));
   const p = smoothPointer;
+  slowPointer.lerp(screenPointer, 1 - Math.exp(-dt * 2.6));
+  const sp = slowPointer;
 
   updateAudio(dt);
 
@@ -1735,12 +1778,12 @@ function update(dt) {
   let chestRy = 0;
   let chestRz = 0;
 
-  let neckRx = -p.y * 0.16 * lf + 0.16 * s + 0.07 * t;
-  let neckRy = p.x * 0.22 * lf;
+  let neckRx = -sp.y * 0.16 * lf + 0.16 * s + 0.07 * t;
+  let neckRy = sp.x * 0.22 * lf;
   let neckRz = 0;
 
-  let headRx = -p.y * 0.24 * lf + 0.30 * s + 0.13 * t;
-  let headRy = p.x * 0.38 * lf;
+  let headRx = -sp.y * 0.24 * lf + 0.30 * s + 0.13 * t;
+  let headRy = sp.x * 0.38 * lf;
   let headRz = 0.08 * s;
 
   let luaRx = 0, luaRy = -0.30 * s, luaRz = -1.2 - 0.05 * t;
@@ -1859,24 +1902,50 @@ function update(dt) {
     ruaRz += -0.5 * dragWeight;
   }
 
-  lookTarget.position.set(p.x * 2.2, headWorldY + p.y * 1.4, 1.6);
+  lookTarget.position.set((p.x + saccadeOffset.x) * 2.2, headWorldY + (p.y + saccadeOffset.y) * 1.4, 1.6);
+
+  if (elapsed >= nextSaccadeAt) {
+    nextSaccadeAt = elapsed + 1.2 + Math.random() * 2.8;
+    saccadeTarget.set((Math.random() * 2 - 1) * 0.35, (Math.random() * 2 - 1) * 0.25);
+    saccadeUntil = elapsed + 0.1 + Math.random() * 0.18;
+  }
+  const saccadeFast = elapsed < saccadeUntil;
+  saccadeTarget.set(saccadeFast ? saccadeTarget.x : 0, saccadeFast ? saccadeTarget.y : 0);
+  saccadeOffset.lerp(saccadeTarget, 1 - Math.exp(-dt * (saccadeFast ? 40 : 8)));
 
   let blink = 0;
-  if (blinkStartTime < 0 && elapsed >= nextBlinkTime) {
-    blinkStartTime = elapsed;
+  if (blinkStartTime < 0) {
+    if (blinkSecondAt > 0 && elapsed >= blinkSecondAt) {
+      blinkSecondAt = -1;
+      blinkStartTime = elapsed;
+    } else if (elapsed >= nextBlinkTime) {
+      blinkStartTime = elapsed;
+      nextBlinkTime = elapsed + 2.2 + Math.random() * 5.2;
+      if (Math.random() < 0.16) blinkSecondAt = elapsed + 0.32;
+    }
   }
   if (blinkStartTime >= 0) {
     const progress = (elapsed - blinkStartTime) / 0.16;
     if (progress >= 1) {
       blinkStartTime = -1;
-      nextBlinkTime = elapsed + 2.5 + Math.random() * 4;
     } else {
       blink = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
     }
   }
+  if (elapsed > moodUntil) {
+    moodTargetHappy = 0;
+    moodTargetSad = 0;
+    moodTargetSurprised = 0;
+  }
+  moodHappy += (moodTargetHappy - moodHappy) * Math.min(1, dt * 3);
+  moodSad += (moodTargetSad - moodSad) * Math.min(1, dt * 3);
+  moodSurprised += (moodTargetSurprised - moodSurprised) * Math.min(1, dt * 3);
   const eyesClosed = Math.max(sleepWeight, t * 0.4);
   setBlink(Math.min(1, Math.max(blink, eyesClosed)));
-  setHappy(Math.min(1, happyWeight));
+  const happyValue = Math.min(1, happyWeight + moodHappy * 0.55);
+  setHappy(happyValue * (1 - moodSad * 0.6));
+  setExpr('sad', Math.min(1, moodSad * 0.7 + tiredWeight * 0.15));
+  setExpr('surprised', Math.min(1, moodSurprised * 0.6));
 
   const mouthWave = Math.max(0, Math.sin(elapsed * 17) * 0.6 + Math.sin(elapsed * 9.3) * 0.4);
   setMouth(Math.min(1, mouthWeight * (0.15 + 0.65 * mouthWave)));
