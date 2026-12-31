@@ -184,6 +184,8 @@ let sitUntil = 0;
 let landStart = -1;
 let sitAliveWeight = 0;
 let vrmaMixer = null;
+let vrmaAction = null;
+let vrmaWeight = 0;
 let vrmaTried = false;
 let baseRotationY = 0;
 let walkDirValue = 0;
@@ -975,6 +977,8 @@ function loadCharacter(url) {
   messageEl.style.display = 'block';
   messageEl.textContent = 'Loading...';
   vrmaMixer = null;
+  vrmaAction = null;
+  vrmaWeight = 0;
   vrmaTried = false;
   walkingUntil = 0;
   pendingWalk = null;
@@ -1091,7 +1095,13 @@ async function setupVrma() {
           if (!list || !list[0] || !vrm) return;
           const clip = animationModule.createVRMAnimationClip(list[0], vrm);
           vrmaMixer = new THREE.AnimationMixer(vrm.scene);
-          vrmaMixer.clipAction(clip).play();
+          vrmaAction = vrmaMixer.clipAction(clip);
+          vrmaWeight = 0;
+          vrmaAction.setEffectiveWeight(0);
+          vrmaAction.play();
+          vrmaMixer.addEventListener('finished', () => {
+            if (vrmaAction) vrmaAction.reset().play();
+          });
         } catch (error) {
           vrmaMixer = null;
         }
@@ -2003,9 +2013,6 @@ function update(dt) {
 
   vrm.scene.rotation.y = baseRotationY + walkDirValue * (Math.PI / 2) * turnWeight;
 
-  if (vrmaMixer) {
-    vrmaMixer.update(dt);
-  } else {
   applyOffset(bones.hips, hipsRx, hipsRy, hipsRz);
   if (bones.hips) {
     bones.hips.position.copy(hipsRestPosition);
@@ -2035,6 +2042,13 @@ function update(dt) {
   applyOffset(bones.rightMiddleProximal, fingerB, 0, -0.14);
   applyOffset(bones.rightRingProximal, fingerC, 0, -0.16);
   applyOffset(bones.rightLittleProximal, fingerA, 0, -0.18);
+
+  if (vrmaMixer) {
+    vrmaWeight += (1 - vrmaWeight) * Math.min(1, dt * 2.2);
+    if (vrmaAction) vrmaAction.setEffectiveWeight(vrmaWeight);
+    vrmaMixer.update(dt);
+  } else {
+    vrmaWeight += (0 - vrmaWeight) * Math.min(1, dt * 3);
   }
 
   vrm.update(dt);
