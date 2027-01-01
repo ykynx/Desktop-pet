@@ -74,3 +74,24 @@ jobs:
             dist/*.exe
             dist/latest.yml
             dist/*.blockmap
+
+      - name: Delete old releases (keep latest 3)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          $repo = "${{ github.repository }}"
+          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=100" -Headers $headers
+          $index = 0
+          foreach ($release in $releases) {
+            $index++
+            if ($index -gt 3) {
+              Write-Host "Deleting old release $($release.tag_name)"
+              try {
+                Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$repo/releases/$($release.id)" -Headers $headers
+              } catch {
+                Write-Host "Could not delete $($release.tag_name): $_"
+              }
+            }
+          }
