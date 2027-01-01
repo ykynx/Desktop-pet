@@ -222,28 +222,29 @@ async function run() {
     check('double click waves', afterDbl.waveUntil > afterDbl.elapsed, `wave=${(afterDbl.waveUntil - afterDbl.elapsed).toFixed(2)}s`);
     check('double click leaves chat closed and body idle', afterDbl.panelHidden === true && afterDbl.lastZoneAt.body === beforeDbl.lastZoneAt.body, `panelHidden=${afterDbl.panelHidden}`);
 
-    // Wait for the wave to finish so the raised hand does not cover the head.
-    for (let i = 0; i < 20; i++) {
+    // Wait for the wave to finish and the raised arm to settle back down.
+    for (let i = 0; i < 40; i++) {
       const state = await api();
-      if (state.waveUntil <= state.elapsed) break;
+      if (state.waveUntil + 1 <= state.elapsed) break;
       await sleep(150);
     }
 
     // Head pat: move the mouse back and forth over her head.
-    const patPoint = (await findZonePoint('head')).point || headPoint;
-    for (let i = 0; i < 4; i++) {
+    const patFind = await findZonePoint('head');
+    const patPoint = patFind.point || headPoint;
+    for (let i = 0; i < 6; i++) {
       const x = patPoint.x + (i % 2 === 0 ? 28 : -28);
       await moveTo(x, patPoint.y);
     }
     const afterPat = await api();
-    check('head pat makes her happy', afterPat.lastZoneAt.head > 0 && afterPat.happyUntil > afterPat.elapsed, `happy=${(afterPat.happyUntil - afterPat.elapsed).toFixed(2)}s`);
+    check('head pat makes her happy', afterPat.lastZoneAt.head > 0 && afterPat.happyUntil > afterPat.elapsed, `happy=${(afterPat.happyUntil - afterPat.elapsed).toFixed(2)}s zone=${patFind.hover.zone}`);
     const patTime = afterPat.lastZoneAt.head;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const x = patPoint.x + (i % 2 === 0 ? 28 : -28);
       await moveTo(x, patPoint.y);
     }
     const afterPat2 = await api();
-    check('head pat has a cooldown', afterPat2.lastZoneAt.head === patTime, `last=${afterPat2.lastZoneAt.head}`);
+    check('head pat has a cooldown', patTime > 0 && afterPat2.lastZoneAt.head === patTime, `last=${afterPat2.lastZoneAt.head}`);
 
     // A single click on the head still opens the chat.
     const headClickPoint = (await findZonePoint('head')).point || headPoint;
