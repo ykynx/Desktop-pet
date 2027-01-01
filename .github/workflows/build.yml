@@ -29,6 +29,7 @@ jobs:
           node --experimental-vm-modules scripts/check-syntax.mjs
           node scripts/test-memory.mjs
           node scripts/test-vrma.mjs
+          node scripts/test-zones.mjs
 
       - name: Screenshot VRMA animations
         continue-on-error: true
@@ -43,6 +44,21 @@ jobs:
         with:
           name: vrma-screenshots
           path: vrma-screenshots
+          if-no-files-found: ignore
+
+      - name: Touch zones UI test
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          npx electron scripts/test-zones-ui.js
+
+      - name: Upload touch zones report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zones-test-report
+          path: zones-test-report.txt
           if-no-files-found: ignore
 
       - name: Set version from run number

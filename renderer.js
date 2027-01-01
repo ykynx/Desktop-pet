@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { resolveTouchZone, nearestHandId, createStrokeState, updateStroke, cooldownReady, ZONE_COOLDOWNS } from './lib/zones.js';
 
 const api = window.companion;
 const canvas = document.getElementById('stage');
@@ -203,11 +204,18 @@ let gestureWeight = 0;
 
 const screenPointer = new THREE.Vector2(0, 0);
 let overHead = false;
-let strokeLastX = 0;
-let strokeLastTime = 0;
-let strokeDir = 0;
-let strokeCount = 0;
-let strokeCooldownUntil = 0;
+let overHand = false;
+let overZone = '';
+let overHandSide = '';
+const headPatState = createStrokeState();
+const lastZoneAt = { head: 0, hand: 0, body: 0 };
+let highFiveUntil = 0;
+let highFiveWeight = 0;
+let highFiveSide = 1;
+let shyUntil = 0;
+let shyWeight = 0;
+let startleUntil = 0;
+let startleWeight = 0;
 let dragWeight = 0;
 let nextAliveAt = 18 + Math.random() * 20;
 let walkingUntil = 0;
@@ -428,6 +436,8 @@ let pressScreenX = 0;
 let pressScreenY = 0;
 let pressTime = 0;
 let pressOnBody = false;
+let pressZone = '';
+let pressHandSide = '';
 
 let audioStream = null;
 let audioContext = null;
@@ -1159,6 +1169,12 @@ function loadCharacter(url) {
     tiredWeight = 0;
     waveWeight = 0;
     mouthWeight = 0;
+    highFiveUntil = 0;
+    highFiveWeight = 0;
+    shyUntil = 0;
+    shyWeight = 0;
+    startleUntil = 0;
+    startleWeight = 0;
   }
 
   messageEl.style.display = 'block';
@@ -1467,8 +1483,8 @@ function vrmaHasEvent(event) {
 }
 
 function vrmaIsBlocked() {
-  // Walking, dragging, sitting and sleeping always take priority over a .vrma clip.
-  return dragging || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12;
+  // Walking, dragging, sitting, sleeping and touch reactions always take priority over a .vrma clip.
+  return dragging || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
 }
 
 function vrmaIsCalm() {
@@ -1638,6 +1654,20 @@ function updateVrma(dt) {
   }
 }
 
+const zonePoint = new THREE.Vector3();
+
+function projectHandToNdc(bone) {
+  if (!bone || !vrm || !camera) return null;
+  try {
+    bone.getWorldPosition(zonePoint);
+    zonePoint.project(camera);
+    if (!Number.isFinite(zonePoint.x) || !Number.isFinite(zonePoint.y) || zonePoint.z >= 1) return null;
+    return { x: zonePoint.x, y: zonePoint.y };
+  } catch (error) {
+    return null;
+  }
+}
+
 function updateHover() {
   if (dragging) return;
   if (!vrm) {
@@ -1645,9 +1675,19 @@ function updateHover() {
     return;
   }
 
-  const inside = (pointerNdc.x / 0.36) ** 2 + ((pointerNdc.y + 0.05) / 0.98) ** 2 <= 1;
-  overBody = inside;
-  overHead = inside && pointerNdc.y > 0.45;
+  const rect = canvas.getBoundingClientRect();
+  const hands = [];
+  const leftHand = projectHandToNdc(bones.leftHand);
+  if (leftHand) hands.push({ id: 'left', x: leftHand.x, y: leftHand.y });
+  const rightHand = projectHandToNdc(bones.rightHand);
+  if (rightHand) hands.push({ id: 'right', x: rightHand.x, y: rightHand.y });
+  const query = { x: pointerNdc.x, y: pointerNdc.y, width: rect.width, height: rect.height, hands };
+  const zone = resolveTouchZone(query);
+  overZone = zone;
+  overBody = zone !== '';
+  overHead = zone === 'head';
+  overHand = zone === 'hand';
+  overHandSide = overHand ? nearestHandId(query) : '';
   document.body.style.cursor = overBody ? 'grab' : 'default';
   setIgnore(!overBody);
 }
@@ -1657,6 +1697,39 @@ function cancelPendingClick() {
     clearTimeout(clickTimer);
     clickTimer = null;
   }
+}
+
+function handleZoneClick(zone, handSide) {
+  const now = performance.now();
+  if (zone === 'hand' && cooldownReady(lastZoneAt.hand, now, ZONE_COOLDOWNS.hand)) {
+    lastZoneAt.hand = now;
+    highFiveSide = handSide === 'left' ? -1 : 1;
+    highFiveUntil = elapsed + 1.4;
+    happyUntil = Math.max(happyUntil, elapsed + 2.2);
+    playEventClip(['highfive', 'high_five', 'cheer', 'laugh', 'happy'], 'highfive', ZONE_COOLDOWNS.hand);
+    return;
+  }
+  if (zone === 'body' && cooldownReady(lastZoneAt.body, now, ZONE_COOLDOWNS.body)) {
+    lastZoneAt.body = now;
+    if (Math.random() < 0.5) {
+      shyUntil = elapsed + 2.4;
+      startleUntil = 0;
+      moodTargetHappy = Math.max(moodTargetHappy, 0.3);
+      moodUntil = Math.max(moodUntil, elapsed + 2.4);
+      playEventClip(['shy', 'happy', 'laugh'], 'body-shy', ZONE_COOLDOWNS.body);
+    } else {
+      shyUntil = 0;
+      startleUntil = elapsed + 1.3;
+      moodTargetSurprised = 1;
+      moodTargetHappy = 0;
+      moodTargetSad = 0;
+      moodUntil = elapsed + 2.2;
+      playEventClip(['surprised', 'laugh', 'happy'], 'body-surprised', ZONE_COOLDOWNS.body);
+    }
+    return;
+  }
+  playEventClip(['hello', 'wave'], 'click', talkLess ? 120000 : 45000);
+  playVrmaEvent('greeting');
 }
 
 window.addEventListener('mousemove', (event) => {
@@ -1670,6 +1743,11 @@ window.addEventListener('mousemove', (event) => {
   if (overPanel) {
     if (!dragging) {
       overBody = false;
+      overHead = false;
+      overHand = false;
+      overZone = '';
+      overHandSide = '';
+      updateStroke(headPatState, event.clientX, performance.now(), false);
       document.body.style.cursor = 'default';
       setIgnore(false);
     }
@@ -1681,35 +1759,25 @@ window.addEventListener('mousemove', (event) => {
   lastHoverCheck = nowMs;
   updateHover();
 
-  if (!dragging && overHead && vrm) {
-    const now = performance.now();
-    const dx = event.clientX - strokeLastX;
-    if (Math.abs(dx) > 2 && now - strokeLastTime < 500) {
-      const dir = Math.sign(dx);
-      if (strokeDir !== 0 && dir !== strokeDir) strokeCount++;
-      strokeDir = dir;
-      if (strokeCount >= 2 && now > strokeCooldownUntil) {
-        happyUntil = elapsed + 3;
-        strokeCooldownUntil = now + 2500;
-        strokeCount = 0;
-        strokeDir = 0;
-        playEventClip(['happy', 'laugh', 'cheer'], 'stroke', 2500);
-        playVrmaEvent('spin');
-      }
-    }
-    strokeLastX = event.clientX;
-    strokeLastTime = now;
-  } else {
-    strokeCount = 0;
-    strokeDir = 0;
-    strokeLastX = event.clientX;
-    strokeLastTime = performance.now();
+  const pat = updateStroke(headPatState, event.clientX, nowMs, !dragging && overHead && Boolean(vrm));
+  if (pat && cooldownReady(lastZoneAt.head, nowMs, ZONE_COOLDOWNS.head)) {
+    lastZoneAt.head = nowMs;
+    happyUntil = elapsed + 3;
+    moodTargetHappy = Math.max(moodTargetHappy, 0.4);
+    moodUntil = Math.max(moodUntil, elapsed + 2.4);
+    playEventClip(['happy', 'laugh', 'cheer'], 'headpat', ZONE_COOLDOWNS.head);
+    playVrmaEvent('spin');
   }
 });
 
 window.addEventListener('mouseleave', () => {
   if (dragging) return;
   overBody = false;
+  overHead = false;
+  overHand = false;
+  overZone = '';
+  overHandSide = '';
+  updateStroke(headPatState, headPatState.lastX, performance.now(), false);
   document.body.style.cursor = 'default';
   setIgnore(true);
 });
@@ -1727,6 +1795,8 @@ window.addEventListener('mousedown', (event) => {
   pressScreenY = event.screenY;
   pressTime = performance.now();
   pressOnBody = true;
+  pressZone = overZone;
+  pressHandSide = overHandSide;
   dragging = true;
   document.body.style.cursor = 'grabbing';
   api.dragStart();
@@ -1747,10 +1817,11 @@ window.addEventListener('mouseup', (event) => {
     const moved = Math.hypot(event.screenX - pressScreenX, event.screenY - pressScreenY);
     const held = performance.now() - pressTime;
     if (moved < 5 && held < 400) {
+      const zone = pressZone;
+      const handSide = pressHandSide;
       clickTimer = setTimeout(() => {
         clickTimer = null;
-        playEventClip(['hello', 'wave'], 'click', talkLess ? 120000 : 45000);
-        playVrmaEvent('greeting');
+        handleZoneClick(zone, handSide);
         openChat();
       }, 230);
     }
@@ -2356,6 +2427,13 @@ function update(dt) {
   const happyBoost = elapsed < happyUntil ? 0.6 : 0;
   happyWeight += ((waving ? 0.55 : 0) + happyBoost + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
 
+  const highFiving = elapsed < highFiveUntil;
+  highFiveWeight += ((highFiving ? 1 : 0) - highFiveWeight) * Math.min(1, dt * (highFiving ? 14 : 6));
+  const shyNow = elapsed < shyUntil;
+  shyWeight += ((shyNow ? 1 : 0) - shyWeight) * Math.min(1, dt * (shyNow ? 7 : 4));
+  const startleNow = elapsed < startleUntil;
+  startleWeight += ((startleNow ? 1 : 0) - startleWeight) * Math.min(1, dt * (startleNow ? 12 : 5));
+
   const ttsSpeaking = talking || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
   const mouthTarget = Math.max(ttsSpeaking ? 1 : 0, clipMouthLevel);
   mouthWeight += (mouthTarget - mouthWeight) * Math.min(1, dt * 14);
@@ -2495,6 +2573,50 @@ function update(dt) {
     headRz += 0.08 * w;
   }
 
+  if (highFiveWeight > 0.001) {
+    const highFiveBounce = 0.5 + 0.5 * Math.sin(elapsed * 11);
+    if (highFiveSide >= 0) {
+      ruaRz += -1.28 * highFiveWeight;
+      ruaRy += 0.28 * highFiveWeight;
+      ruaRx += -0.12 * highFiveWeight;
+      rlaRz += (-0.9 - 0.35 * highFiveBounce) * highFiveWeight;
+      rlaRy += 0.2 * highFiveWeight;
+      headRz += 0.05 * highFiveWeight;
+    } else {
+      luaRz += 1.28 * highFiveWeight;
+      luaRy += -0.28 * highFiveWeight;
+      luaRx += -0.12 * highFiveWeight;
+      llaRz += (0.9 + 0.35 * highFiveBounce) * highFiveWeight;
+      llaRy += -0.2 * highFiveWeight;
+      headRz += -0.05 * highFiveWeight;
+    }
+  }
+
+  if (shyWeight > 0.001) {
+    headRx += 0.26 * shyWeight;
+    headRy += -0.3 * shyWeight;
+    headRz += 0.12 * shyWeight;
+    spineRx += 0.06 * shyWeight;
+    ruaRz += -0.45 * shyWeight;
+    ruaRy += 0.45 * shyWeight;
+    rlaRy += 0.85 * shyWeight;
+    luaRz += 0.45 * shyWeight;
+    luaRy += -0.45 * shyWeight;
+    llaRy += -0.85 * shyWeight;
+  }
+
+  if (startleWeight > 0.001) {
+    headRx += -0.12 * startleWeight;
+    spineRx += -0.07 * startleWeight;
+    luaRz += 0.35 * startleWeight;
+    ruaRz += -0.35 * startleWeight;
+    luaRy += -0.2 * startleWeight;
+    ruaRy += 0.2 * startleWeight;
+    llaRy += -0.3 * startleWeight;
+    rlaRy += 0.3 * startleWeight;
+    hipsDrop += 0.03 * startleWeight;
+  }
+
   const calmForGesture = sleepWeight < 0.4 && danceWeight < 0.3 && waveWeight < 0.3 && !dragging;
   if (elapsed >= nextGestureAt && calmForGesture) {
     gestureStart = elapsed;
@@ -2618,10 +2740,12 @@ function update(dt) {
   moodSurprised += (moodTargetSurprised - moodSurprised) * Math.min(1, dt * 3);
   const eyesClosed = Math.max(sleepWeight, t * 0.4);
   setBlink(Math.min(1, Math.max(blink, eyesClosed)));
-  const happyValue = Math.min(1, happyWeight + moodHappy * 0.55);
+  const happyValue = Math.min(1, happyWeight + moodHappy * 0.55 + shyWeight * 0.2);
   setHappy(happyValue * (1 - moodSad * 0.6));
   setExpr('sad', Math.min(1, moodSad * 0.7 + tiredWeight * 0.15));
-  setExpr('surprised', Math.min(1, moodSurprised * 0.6));
+  setExpr('surprised', Math.min(1, moodSurprised * 0.6 + startleWeight * 0.55));
+  setExpr('shy', Math.min(1, shyWeight * 0.9));
+  setExpr('blush', Math.min(1, shyWeight * 0.7));
 
   const talkingNow = mouthWeight > 0.02;
   if (talkingNow && elapsed >= talkSwitchAt) {
@@ -2684,7 +2808,7 @@ function update(dt) {
 
   updateVrma(dt);
 
-  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
+  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || highFiveWeight > 0.05 || shyWeight > 0.05 || startleWeight > 0.05 || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
     lastActiveAt = elapsed;
   }
 
@@ -2717,3 +2841,47 @@ function animate(now) {
 
 requestAnimationFrame(animate);
 setTimeout(() => ensureAudioWatch(), 9000);
+
+if (window.__companionTest) {
+  window.__companionTestApi = () => {
+    const rect = canvas.getBoundingClientRect();
+    const toClient = (object) => {
+      if (!object) return null;
+      try {
+        object.getWorldPosition(zonePoint);
+        zonePoint.project(camera);
+        if (!Number.isFinite(zonePoint.x) || !Number.isFinite(zonePoint.y)) return null;
+        return {
+          x: rect.left + (zonePoint.x + 1) * 0.5 * rect.width,
+          y: rect.top + (1 - (zonePoint.y + 1) * 0.5) * rect.height
+        };
+      } catch (error) {
+        return null;
+      }
+    };
+    const headNode = vrm && vrm.humanoid ? vrm.humanoid.getNormalizedBoneNode('head') : null;
+    return {
+      loaded: Boolean(vrm),
+      zone: overZone,
+      overBody,
+      handSide: overHandSide,
+      elapsed,
+      rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      points: {
+        leftHand: toClient(bones.leftHand),
+        rightHand: toClient(bones.rightHand),
+        head: toClient(headNode)
+      },
+      lastZoneAt: { head: lastZoneAt.head, hand: lastZoneAt.hand, body: lastZoneAt.body },
+      highFiveUntil,
+      highFiveWeight,
+      shyUntil,
+      shyWeight,
+      startleUntil,
+      startleWeight,
+      happyUntil,
+      waveUntil,
+      panelHidden: panelEl.classList.contains('hidden')
+    };
+  };
+}
