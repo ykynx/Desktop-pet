@@ -33,7 +33,7 @@ A lightweight 3D anime companion that stands above the Windows taskbar. She reac
 - AI providers built in: ChatGPT, Claude, Gemini, Ollama, LM Studio, or any Custom OpenAI-compatible endpoint. Each provider keeps its own encrypted API key.
 - Read replies aloud with the Windows voice (Arabic, French or English matching the language setting), with voice on/off and volume; her mouth moves while she talks.
 - Right-click her for a button menu: Chat, Dance, Wave, Sleep, Game, Screenshot, Volume, Play/Pause, Timer, Characters, Settings, Hide, Exit. Hidden? Tray → Show brings her back.
-- She feels alive: sometimes walks along the taskbar and sits; her head and eyes follow the mouse anywhere on screen; stroking her head makes her happy; while dragged her legs swing and she drops back onto the taskbar when released. If you put `.vrma` files in `assets/animations` she plays them, otherwise she is animated in code.
+- She feels alive: sometimes walks along the taskbar and sits; her head and eyes follow the mouse anywhere on screen; stroking her head makes her happy; while dragged her legs swing and she drops back onto the taskbar when released. She plays `.vrma` animations from `assets/animations` when available (see [Animations](#animations-vrma)), otherwise she is animated in code.
 - Daily life: morning greeting, water and break reminders, and sleepy at night. Each can be turned off in Settings. Rock Paper Scissors mini game from the Game button.
 - Multiple characters: switch between `.vrm` files from the Characters menu (see [Characters](#characters)).
 
@@ -71,6 +71,17 @@ Please share only character models you have the right to share. VRoid Studio let
 ## Voice clips
 
 Her voice comes from the clips in `assets/voices.zip` and `assets/voices2.zip` (extracted into `assets/voices` during the build). Files are grouped by name (`hello_3` → group `hello`) and a random clip from the right group is played for each event, never the same clip twice in a row. In Settings you can set the clip volume, mute all sounds, or enable **Talk less**.
+
+## Animations (.vrma)
+
+You can add `.vrma` animations to the repository: create a folder `assets/animations` and upload the files there. They are included in the installer automatically.
+
+- **Picked by event from the file name:** `Idle.vrma` (idle actions), `Greeting.vrma` / `Hello.vrma` / `Wave.vrma` (greeting), `Spin.vrma` (happy spin when you stroke her head), `Dance.vrma` (when music plays or you click Dance).
+- **Or map them yourself:** upload `assets/animations/index.json` such as `{"greeting": ["Hello.vrma"], "dance": ["Dance1.vrma", "Dance2.vrma"]}`. Files not listed there are picked by name as above.
+- **Smooth crossfades:** switching between clips (or from the code animation to a clip and back) fades over about 0.4 seconds. Facial expressions (blinking, mouth movement, looking at the mouse) still come from code.
+- **Procedural fallback:** the code animation (breathing, walking, waving, dancing, sitting, sleeping) is always underneath the clip. If no `.vrma` files exist, or a file cannot be loaded, she simply uses the code animation.
+- **Never blocked:** walking, dragging, sitting and sleeping always win — a playing clip fades out quickly when one of them starts and comes back afterwards.
+- **Checks:** the build workflow takes three screenshots of every `.vrma` file (20%, 50% and 80% of its length) and saves them as the **vrma-screenshots** artifact of the workflow run, with a `report.txt` that lists each file's duration, track count and how far the pose moves.
 
 ## Privacy
 
@@ -113,4 +124,5 @@ Code licensed under the MIT License, see [LICENSE](LICENSE). The character model
 - **تحذير Windows SmartScreen**: التثبيت غير موقّع رقمياً، لذلك قد تظهر رسالة "Windows protected your PC". اضغط **More info** ثم **Run anyway**.
 - **الخصوصية**: المحادثات تذهب فقط إلى خادم الـ AI الذي تختاره أنت (محلي أو API خارجي)، ولا يوجد أي تتبّع. مفتاح الـ API يُشفَّر على جهازك بواسطة `safeStorage` في ويندوز ولا يُحفظ في الكود أو المستودع. الصوت يُقرأ كمستوى صوت فقط دون تسجيل، ولقطات الشاشة تُحفظ في مجلد Pictures فقط عندما تطلبها. التطبيق لا يحذف ولا يعدّل أي من ملفاتك.
 - **الشخصيات**: تقدر تبدّل بين ملفات `.vrm` من قائمة **Characters** (كليك يمين عليها). لإضافة شخصية للجميع ضع الملفات في مجلد `assets/characters` في المستودع، أو أضفها لنفسك فقط بزر **Add .vrm file**. شارك فقط النماذج التي تملك حق مشاركتها، واذكر صانعها في CREDITS.md.
+- **الحركات (.vrma)**: ضع ملفات `.vrma` في مجلد `assets/animations` في المستودع، وتُختار تلقائياً حسب الاسم: Idle للوقوف، Greeting أو Hello أو Wave للترحيب، Spin عند مداعبة رأسها، Dance عند تشغيل الموسيقى أو زر Dance. الانتقال بين الحركات يكون سلساً (Crossfade)، وحركات الكود تبقى بديلاً دائماً، والمشي والسحب والجلوس والنوم لا تتوقف أبداً بسبب `.vrma`. كل بناء يسجّل ثلاث صور لكل ملف `.vrma` في قسم Artifacts باسم **vrma-screenshots** مع تقرير `report.txt`.
 - **الترخيص**: الكود برخصة MIT، والشخصية مذكورة في [CREDITS.md](CREDITS.md).

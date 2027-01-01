@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>VRMA verification</title>
+<style>
+  html, body { margin: 0; background: #2b2f3a; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/jsm/",
+    "@pixiv/three-vrm": "../vendor/three-vrm/three-vrm.module.js",
+    "@pixiv/three-vrm-animation": "../vendor/three-vrm-animation/three-vrm-animation.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<script type="module" src="./vrma-verify.js"></script>
+</body>
+</html>

@@ -220,11 +220,31 @@ let sitUntil = 0;
 let landStart = -1;
 let sitAliveWeight = 0;
 let vrmaMixer = null;
-let vrmaAction = null;
-let vrmaActions = [];
-let vrmaIndex = 0;
-let vrmaWeight = 0;
+let vrmaEntries = [];
+let vrmaCurrent = null;
+let vrmaCurrentEvent = '';
+let vrmaBlend = 0;
+let vrmaBlendTarget = 0;
+let vrmaFadeDuration = 0.45;
+let vrmaEndsAt = 0;
+let vrmaEnding = false;
+let vrmaFinished = false;
 let vrmaTried = false;
+let vrmaNextDanceAt = 0;
+let vrmaBones = [];
+let vrmaBoneNames = new Set();
+let vrmaSnapQ = [];
+let vrmaRestQ = [];
+let vrmaProcedural = new Set();
+let vrmaHips = null;
+const vrmaSnapHips = new THREE.Vector3();
+const vrmaRetiring = [];
+
+const VRMA_MAX_FILES = 12;
+const VRMA_FADE_IN = 0.45;
+const VRMA_CROSSFADE = 0.4;
+const VRMA_FADE_OUT = 0.45;
+const VRMA_FADE_BLOCK = 0.2;
 let baseRotationY = 0;
 let walkDirValue = 0;
 
@@ -1144,11 +1164,22 @@ function loadCharacter(url) {
   messageEl.style.display = 'block';
   messageEl.textContent = 'Loading...';
   vrmaMixer = null;
-  vrmaAction = null;
-  vrmaActions = [];
-  vrmaIndex = 0;
-  vrmaWeight = 0;
+  vrmaEntries = [];
+  vrmaCurrent = null;
+  vrmaCurrentEvent = '';
+  vrmaBlend = 0;
+  vrmaBlendTarget = 0;
+  vrmaEnding = false;
+  vrmaFinished = false;
   vrmaTried = false;
+  vrmaNextDanceAt = 0;
+  vrmaBones = [];
+  vrmaBoneNames = new Set();
+  vrmaSnapQ = [];
+  vrmaRestQ = [];
+  vrmaProcedural = new Set();
+  vrmaHips = null;
+  vrmaRetiring.length = 0;
   walkingUntil = 0;
   pendingWalk = null;
   sitUntil = 0;
@@ -1239,6 +1270,7 @@ function loadCharacter(url) {
     }
 
     messageEl.style.display = 'none';
+    collectVrmaBones();
     setupVrma();
     } catch (error) {
       showMessage(`Load error: ${error && error.message ? error.message : String(error)}`);
@@ -1252,73 +1284,355 @@ function loadCharacter(url) {
   );
 }
 
+function collectVrmaBones() {
+  vrmaBones = [];
+  vrmaBoneNames = new Set();
+  vrmaSnapQ = [];
+  vrmaRestQ = [];
+  vrmaProcedural = new Set();
+  vrmaHips = null;
+  if (!vrm || !vrm.humanoid) return;
+  for (const key of Object.keys(bones)) {
+    if (bones[key]) vrmaProcedural.add(bones[key]);
+  }
+  const normalized = vrm.humanoid.normalizedHumanBones || {};
+  for (const key of Object.keys(normalized)) {
+    const bone = normalized[key];
+    const node = bone && bone.node;
+    if (!node || !node.isObject3D || !node.quaternion) continue;
+    if (vrmaBones.includes(node)) continue;
+    vrmaBones.push(node);
+    vrmaBoneNames.add(node.name);
+    vrmaSnapQ.push(new THREE.Quaternion());
+    vrmaRestQ.push(node.quaternion.clone());
+  }
+  vrmaHips = vrm.humanoid.getNormalizedBoneNode('hips') || null;
+  if (vrmaHips && !vrmaBoneNames.has(vrmaHips.name)) {
+    vrmaBones.push(vrmaHips);
+    vrmaBoneNames.add(vrmaHips.name);
+    vrmaSnapQ.push(new THREE.Quaternion());
+    vrmaRestQ.push(vrmaHips.quaternion.clone());
+  }
+}
+
+function normalizeVrmaList(data) {
+  const raw = Array.isArray(data) ? data : (data && Array.isArray(data.clips) ? data.clips : []);
+  const list = [];
+  for (const item of raw) {
+    let file = '';
+    let events = [];
+    if (typeof item === 'string') {
+      file = item;
+    } else if (item && typeof item === 'object') {
+      file = typeof item.file === 'string' ? item.file : '';
+      events = Array.isArray(item.events)
+        ? item.events.filter((event) => typeof event === 'string').map((event) => event.toLowerCase())
+        : [];
+    }
+    if (!file || !file.toLowerCase().endsWith('.vrma')) continue;
+    if (!events.length) events = ['idle'];
+    list.push({ file, events });
+  }
+  return list;
+}
+
+function captureProceduralPose() {
+  for (let i = 0; i < vrmaBones.length; i++) {
+    const node = vrmaBones[i];
+    // Bones the procedural code never touches go back to their rest angle, so a
+    // .vrma clip never leaves a stale pose behind after it fades out.
+    if (!vrmaProcedural.has(node)) node.quaternion.copy(vrmaRestQ[i]);
+    vrmaSnapQ[i].copy(node.quaternion);
+  }
+  if (vrmaHips) vrmaSnapHips.copy(vrmaHips.position);
+}
+
+function restoreProceduralPose() {
+  for (let i = 0; i < vrmaBones.length; i++) {
+    vrmaBones[i].quaternion.copy(vrmaSnapQ[i]);
+  }
+  if (vrmaHips) vrmaHips.position.copy(vrmaSnapHips);
+}
+
 async function setupVrma() {
   if (vrmaTried || !vrm || !api.getAnimations) return;
   vrmaTried = true;
-  let names = [];
+  const targetVrm = vrm;
+  let list = [];
   try {
-    names = await api.getAnimations();
+    list = normalizeVrmaList(await api.getAnimations());
   } catch (error) {
-    names = [];
+    list = [];
   }
-  if (!Array.isArray(names) || names.length === 0) return;
+  if (!list.length || vrm !== targetVrm) return;
+  if (!vrmaBones.length) collectVrmaBones();
+  let animationModule;
   try {
-    const animationModule = await import('@pixiv/three-vrm-animation');
-    const animLoader = new GLTFLoader();
-    animLoader.register((parser) => new animationModule.VRMAnimationLoaderPlugin(parser));
-    const loadOne = (name) => new Promise((resolve) => {
-      animLoader.load(
-        `./assets/animations/${encodeURIComponent(name)}`,
-        (gltf) => {
-          try {
-            const list = gltf.userData.vrmAnimations;
-            if (!list || !list[0] || !vrm) {
-              resolve(null);
-              return;
-            }
-            resolve(animationModule.createVRMAnimationClip(list[0], vrm));
-          } catch (error) {
+    animationModule = await import('@pixiv/three-vrm-animation');
+  } catch (error) {
+    return;
+  }
+  const animLoader = new GLTFLoader();
+  animLoader.register((parser) => new animationModule.VRMAnimationLoaderPlugin(parser));
+  const loadOne = (name) => new Promise((resolve) => {
+    animLoader.load(
+      `./assets/animations/${encodeURIComponent(name)}`,
+      (gltf) => {
+        try {
+          const vrmAnimations = gltf.userData.vrmAnimations;
+          if (!vrmAnimations || !vrmAnimations[0] || !vrm) {
             resolve(null);
+            return;
           }
-        },
-        undefined,
-        () => resolve(null)
-      );
-    });
-    const clips = [];
-    for (const name of names.slice(0, 8)) {
-      const clip = await loadOne(name);
-      if (clip) clips.push(clip);
+          const clip = animationModule.createVRMAnimationClip(vrmAnimations[0], vrm);
+          if (!clip || !Array.isArray(clip.tracks)) {
+            resolve(null);
+            return;
+          }
+          // Body only: facial expressions and look-at stay procedural, so blinking,
+          // mouth movement and looking at the mouse keep working during a .vrma.
+          clip.tracks = clip.tracks.filter((track) => {
+            const match = /^(.*)\.(quaternion|position)$/.exec(track.name || '');
+            if (!match || !vrmaBoneNames.has(match[1])) return false;
+            if (match[2] === 'position') return Boolean(vrmaHips && match[1] === vrmaHips.name);
+            return true;
+          });
+          if (!clip.tracks.length) {
+            resolve(null);
+            return;
+          }
+          let maxTime = 0;
+          for (const track of clip.tracks) {
+            if (!track.times || !track.times.length) continue;
+            const last = track.times[track.times.length - 1];
+            if (Number.isFinite(last) && last > maxTime) maxTime = last;
+          }
+          if (!(clip.duration > 0)) clip.duration = maxTime;
+          if (!(clip.duration > 0.05)) {
+            resolve(null);
+            return;
+          }
+          resolve(clip);
+        } catch (error) {
+          resolve(null);
+        }
+      },
+      undefined,
+      () => resolve(null)
+    );
+  });
+  const clips = [];
+  for (const item of list.slice(0, VRMA_MAX_FILES)) {
+    if (vrm !== targetVrm) return;
+    const clip = await loadOne(item.file);
+    if (!clip) continue;
+    const boundNames = new Set();
+    for (const track of clip.tracks) {
+      const match = /^(.*)\.(quaternion|position)$/.exec(track.name || '');
+      if (match) boundNames.add(match[1]);
     }
-    if (!clips.length || !vrm) return;
-    vrmaMixer = new THREE.AnimationMixer(vrm.scene);
-    vrmaActions = clips.map((clip) => vrmaMixer.clipAction(clip));
-    vrmaIndex = 0;
-    for (const action of vrmaActions) {
+    const bound = new Set(vrmaBones.filter((node) => boundNames.has(node.name)));
+    clips.push({ file: item.file, events: item.events, clip, duration: clip.duration, bound });
+  }
+  if (!clips.length || vrm !== targetVrm || !vrmaBones.length) return;
+  try {
+    vrmaMixer = new THREE.AnimationMixer(targetVrm.scene);
+    vrmaEntries = clips.map((item) => {
+      const action = vrmaMixer.clipAction(item.clip);
       action.setLoop(THREE.LoopOnce, 1);
       action.clampWhenFinished = true;
-    }
-    vrmaAction = vrmaActions[0];
-    vrmaWeight = 0;
-    vrmaAction.setEffectiveWeight(0);
-    vrmaAction.play();
-    vrmaMixer.addEventListener('finished', () => {
-      if (!vrmaActions.length) return;
-      const nextIndex = (vrmaIndex + 1) % vrmaActions.length;
-      const nextAction = vrmaActions[nextIndex];
-      const current = vrmaActions[vrmaIndex];
-      nextAction.reset().play();
-      if (current && nextAction !== current) {
-        nextAction.setEffectiveWeight(0);
-        current.crossFadeTo(nextAction, 0.4, false);
-      } else {
-        nextAction.setEffectiveWeight(1);
+      return { file: item.file, events: item.events, duration: item.duration, bound: item.bound, action };
+    });
+    vrmaCurrent = null;
+    vrmaCurrentEvent = '';
+    vrmaBlend = 0;
+    vrmaBlendTarget = 0;
+    vrmaEnding = false;
+    vrmaFinished = false;
+    vrmaRetiring.length = 0;
+    vrmaMixer.addEventListener('finished', (event) => {
+      if (vrmaCurrent && event.action === vrmaCurrent.action) {
+        vrmaFinished = true;
       }
-      vrmaIndex = nextIndex;
-      vrmaAction = nextAction;
     });
   } catch (error) {
     vrmaMixer = null;
+    vrmaEntries = [];
+  }
+}
+
+function vrmaHasEvent(event) {
+  if (!vrmaMixer) return false;
+  return vrmaEntries.some((entry) => entry.events.includes(event));
+}
+
+function vrmaIsBlocked() {
+  return dragging || dragWeight > 0.2 || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || landStart >= 0;
+}
+
+function vrmaIsCalm() {
+  return !vrmaIsBlocked() && !chatOpen && danceWeight < 0.3 && waveWeight < 0.25;
+}
+
+function startVrmaEvent(event) {
+  if (!vrmaMixer || !vrm || !vrmaEntries.length) return null;
+  const candidates = vrmaEntries.filter((entry) => entry.events.includes(event));
+  if (!candidates.length) return null;
+  let entry = candidates[Math.floor(Math.random() * candidates.length)];
+  if (candidates.length > 1 && vrmaCurrent && entry === vrmaCurrent) {
+    const others = candidates.filter((item) => item !== vrmaCurrent);
+    entry = others[Math.floor(Math.random() * others.length)];
+  }
+  const action = entry.action;
+  const previous = vrmaCurrent && vrmaCurrent.action !== action ? vrmaCurrent.action : null;
+  for (let i = vrmaRetiring.length - 1; i >= 0; i--) {
+    if (vrmaRetiring[i].action === action) vrmaRetiring.splice(i, 1);
+  }
+  if (previous) {
+    // Smooth crossfade from the old clip into the new one, then retire the old clip.
+    if (!vrmaRetiring.some((item) => item.action === previous)) {
+      vrmaRetiring.push({ action: previous, at: elapsed + VRMA_CROSSFADE + 0.2 });
+    }
+    try {
+      previous.fadeOut(VRMA_CROSSFADE);
+    } catch (error) {
+      // The old clip may already be stopped.
+    }
+  }
+  action.reset();
+  action.enabled = true;
+  action.setLoop(event === 'idle' ? THREE.LoopRepeat : THREE.LoopOnce, event === 'idle' ? Infinity : 1);
+  action.clampWhenFinished = event !== 'idle';
+  action.setEffectiveTimeScale(1);
+  action.setEffectiveWeight(1);
+  action.play();
+  if (previous) action.fadeIn(VRMA_CROSSFADE);
+  vrmaCurrent = entry;
+  vrmaCurrentEvent = event;
+  vrmaBlendTarget = 1;
+  vrmaEnding = false;
+  vrmaFinished = false;
+  vrmaEndsAt = event === 'idle' ? Infinity : elapsed + entry.duration;
+  if (event === 'dance') vrmaNextDanceAt = elapsed + entry.duration + 0.2;
+  return entry;
+}
+
+function playVrmaEvent(event) {
+  if (!vrmaMixer || !vrm || !vrmaEntries.length) return 0;
+  if (!vrmaHasEvent(event)) return 0;
+  if (vrmaIsBlocked()) return 0;
+  const entry = startVrmaEvent(event);
+  return entry ? entry.duration : 0;
+}
+
+function requestVrmaFadeOut(duration) {
+  if (!vrmaCurrent) return;
+  if (vrmaBlendTarget === 0) {
+    vrmaFadeDuration = Math.min(vrmaFadeDuration, duration);
+    return;
+  }
+  vrmaBlendTarget = 0;
+  vrmaFadeDuration = duration;
+  vrmaEnding = true;
+}
+
+function finishVrmaEvent(duration) {
+  if (!vrmaCurrent || vrmaCurrentEvent === 'idle') return;
+  vrmaEnding = true;
+  if (vrmaIsCalm() && vrmaHasEvent('idle')) {
+    if (startVrmaEvent('idle')) return;
+  }
+  requestVrmaFadeOut(duration);
+  vrmaEnding = true;
+}
+
+function updateVrma(dt) {
+  if (!vrm || !vrmaMixer || !vrmaEntries.length) return;
+
+  // Keep a fresh copy of the live procedural pose. The .vrma layer is always blended
+  // on top of it, so procedural walking, dragging, sitting and sleeping keep working.
+  captureProceduralPose();
+
+  for (let i = vrmaRetiring.length - 1; i >= 0; i--) {
+    const item = vrmaRetiring[i];
+    if (vrmaCurrent && item.action === vrmaCurrent.action) {
+      vrmaRetiring.splice(i, 1);
+      continue;
+    }
+    if (elapsed < item.at) continue;
+    vrmaRetiring.splice(i, 1);
+    try {
+      item.action.stop();
+    } catch (error) {
+      // Ignore.
+    }
+    restoreProceduralPose();
+  }
+
+  const blocked = vrmaIsBlocked();
+  const calm = vrmaIsCalm();
+
+  if (vrmaCurrent) {
+    if (vrmaFinished) {
+      vrmaFinished = false;
+      finishVrmaEvent(VRMA_FADE_OUT);
+    }
+    if (vrmaCurrent && blocked && vrmaBlendTarget !== 0) {
+      // Walking, dragging, sitting or sleeping always win over a .vrma.
+      requestVrmaFadeOut(VRMA_FADE_BLOCK);
+    } else if (vrmaCurrent && vrmaCurrentEvent === 'idle') {
+      if (!calm && vrmaBlendTarget !== 0) requestVrmaFadeOut(VRMA_FADE_OUT);
+    } else if (vrmaCurrent && !vrmaEnding) {
+      const fadeLead = Math.min(VRMA_FADE_OUT, Math.max(0.12, vrmaCurrent.duration * 0.4));
+      if (elapsed >= vrmaEndsAt - fadeLead) finishVrmaEvent(VRMA_FADE_OUT);
+    }
+  } else if (calm && vrmaHasEvent('idle')) {
+    // Ambient idle clip: used when calm, and quickly replaced whenever she walks,
+    // is dragged, sits or sleeps.
+    startVrmaEvent('idle');
+  }
+
+  if (vrmaBlendTarget > 0) {
+    vrmaBlend = Math.min(1, vrmaBlend + dt / VRMA_FADE_IN);
+  } else {
+    vrmaBlend = Math.max(0, vrmaBlend - dt / Math.max(0.05, vrmaFadeDuration));
+  }
+
+  if (vrmaCurrent && vrmaBlendTarget === 0 && vrmaBlend <= 0.0005) {
+    const ending = vrmaCurrent.action;
+    vrmaCurrent = null;
+    vrmaCurrentEvent = '';
+    vrmaEnding = false;
+    vrmaBlend = 0;
+    try {
+      ending.stop();
+    } catch (error) {
+      // Ignore.
+    }
+    restoreProceduralPose();
+    return;
+  }
+
+  if (!vrmaCurrent) return;
+
+  vrmaMixer.update(dt);
+
+  const bound = vrmaCurrent.bound;
+  for (let i = 0; i < vrmaBones.length; i++) {
+    const node = vrmaBones[i];
+    if (bound.has(node)) {
+      // blend 0 = live procedural pose, blend 1 = the .vrma clip
+      node.quaternion.slerp(vrmaSnapQ[i], 1 - vrmaBlend);
+    } else {
+      node.quaternion.copy(vrmaSnapQ[i]);
+    }
+  }
+  if (vrmaHips) {
+    if (bound.has(vrmaHips)) {
+      vrmaHips.position.lerp(vrmaSnapHips, 1 - vrmaBlend);
+    } else {
+      vrmaHips.position.copy(vrmaSnapHips);
+    }
   }
 }
 
@@ -1378,6 +1692,7 @@ window.addEventListener('mousemove', (event) => {
         strokeCount = 0;
         strokeDir = 0;
         playEventClip(['happy', 'laugh', 'cheer'], 'stroke', 2500);
+        playVrmaEvent('spin');
       }
     }
     strokeLastX = event.clientX;
@@ -1433,6 +1748,7 @@ window.addEventListener('mouseup', (event) => {
       clickTimer = setTimeout(() => {
         clickTimer = null;
         playEventClip(['hello', 'wave'], 'click', talkLess ? 120000 : 45000);
+        playVrmaEvent('greeting');
         openChat();
       }, 230);
     }
@@ -1446,6 +1762,7 @@ window.addEventListener('dblclick', (event) => {
   if (!vrm || !overBody || !reactions.wave) return;
   waveUntil = elapsed + 1.7;
   playEventClip(['wave', 'hello', 'happy'], 'wave', 1200);
+  playVrmaEvent('greeting');
 });
 
 window.addEventListener('blur', () => {
@@ -1542,8 +1859,13 @@ buttonMenuEl.addEventListener('click', (event) => {
   closeButtonMenu();
 
   if (action === 'chat') openChat();
-  else if (action === 'dance') forcedDanceUntil = elapsed + 8;
-  else if (action === 'wave') waveUntil = elapsed + 1.7;
+  else if (action === 'dance') {
+    forcedDanceUntil = elapsed + 8;
+    playVrmaEvent('dance');
+  } else if (action === 'wave') {
+    waveUntil = elapsed + 1.7;
+    playVrmaEvent('greeting');
+  }
   else if (action === 'sleep') forcedSleepUntil = elapsed + 20;
   else if (action === 'game') {
     showView('game');
@@ -1819,6 +2141,7 @@ if (api && api.onDailyMessage) {
     const hour = new Date().getHours();
     if (payload.kind === 'morning') {
       playEventClip([hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : hour < 22 ? 'evening' : 'night', 'hello'], 'daily', 5000);
+      playVrmaEvent('greeting');
     } else if (payload.kind === 'water') {
       playEventClip(['water'], 'daily', 5000);
     } else if (payload.kind === 'break') {
@@ -1868,6 +2191,7 @@ function startWithSettings(settings) {
   refreshVoices();
   setTimeout(() => {
     ensureClips().then(() => {
+      playVrmaEvent('greeting');
       if (!voiceClips.length) return;
       playEventClip(['welcome', 'hello'], 'startup', 999999);
       setTimeout(() => {
@@ -2008,6 +2332,13 @@ function update(dt) {
   const musicPlaying = reactions.dance && (danceTarget || elapsed < forcedDanceUntil);
   danceWeight += ((musicPlaying ? 1 : 0) - danceWeight) * Math.min(1, dt * 4);
   if (musicPlaying && !prevDancing && voiceClips.length) playEventClip(['dance', 'happy'], 'dance', 8000);
+  if (musicPlaying) {
+    if ((!vrmaCurrent || vrmaCurrentEvent === 'idle') && elapsed >= vrmaNextDanceAt) {
+      if (!playVrmaEvent('dance')) vrmaNextDanceAt = elapsed + 0.5;
+    }
+  } else if (prevDancing && vrmaCurrentEvent === 'dance') {
+    requestVrmaFadeOut(VRMA_FADE_OUT);
+  }
   prevDancing = musicPlaying;
 
   const wantSleep = (reactions.sleep && idleActive && !musicPlaying) || elapsed < forcedSleepUntil;
@@ -2027,7 +2358,7 @@ function update(dt) {
   const mouthTarget = Math.max(ttsSpeaking ? 1 : 0, clipMouthLevel);
   mouthWeight += (mouthTarget - mouthWeight) * Math.min(1, dt * 14);
 
-  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !pendingWalk && !vrmaMixer;
+  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !pendingWalk;
   if (elapsed >= nextAliveAt && calmAlive) {
     if (Math.random() < 0.55) {
       const dir = Math.random() < 0.5 ? -1 : 1;
@@ -2349,15 +2680,9 @@ function update(dt) {
   applyOffset(bones.leftHand, 0.04 * Math.sin(elapsed * 0.7), -0.16 - 0.3 * mouthWeight - 0.25 * dragWeight, 0);
   applyOffset(bones.rightHand, 0.04 * Math.cos(elapsed * 0.6), 0.16 + 0.3 * mouthWeight + 0.25 * dragWeight, 0);
 
-  if (vrmaMixer) {
-    vrmaWeight += (1 - vrmaWeight) * Math.min(1, dt * 2.2);
-    if (vrmaAction && vrmaWeight < 0.999) vrmaAction.setEffectiveWeight(vrmaWeight);
-    vrmaMixer.update(dt);
-  } else {
-    vrmaWeight += (0 - vrmaWeight) * Math.min(1, dt * 3);
-  }
+  updateVrma(dt);
 
-  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
+  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
     lastActiveAt = elapsed;
   }
 

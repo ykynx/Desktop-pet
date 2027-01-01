@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const memoryStore = require('./lib/memory.js');
+const vrmaStore = require('./lib/vrma.js');
 
 const APP_SCHEME = 'app';
 const IDLE_SECONDS = 120;
@@ -67,6 +68,7 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.vrm': 'model/gltf-binary',
   '.glb': 'model/gltf-binary',
+  '.vrma': 'model/gltf-binary',
   '.bin': 'application/octet-stream',
   '.wav': 'audio/wav',
   '.mp3': 'audio/mpeg',
@@ -1855,9 +1857,7 @@ ipcMain.on('window:drop', () => {
 
 ipcMain.handle('animations:list', () => {
   try {
-    const folder = path.join(__dirname, 'assets', 'animations');
-    if (!fs.existsSync(folder)) return [];
-    return fs.readdirSync(folder).filter((name) => name.toLowerCase().endsWith('.vrma')).sort();
+    return vrmaStore.listAnimations(path.join(__dirname, 'assets', 'animations'));
   } catch (error) {
     return [];
   }

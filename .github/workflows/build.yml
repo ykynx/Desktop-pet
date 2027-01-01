@@ -28,6 +28,21 @@ jobs:
         run: |
           node --experimental-vm-modules scripts/check-syntax.mjs
           node scripts/test-memory.mjs
+          node scripts/test-vrma.mjs
+
+      - name: Screenshot VRMA animations
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          npx electron scripts/verify-vrma.js
+
+      - name: Upload VRMA screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vrma-screenshots
+          path: vrma-screenshots
+          if-no-files-found: ignore
 
       - name: Set version from run number
         shell: pwsh
