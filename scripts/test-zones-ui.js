@@ -139,6 +139,25 @@ async function run() {
       x: rect.left + (nx + 1) * 0.5 * rect.width,
       y: rect.top + (1 - (ny + 1) * 0.5) * rect.height
     });
+    const findZonePoint = async (zone) => {
+      const state = await api();
+      const candidates = [];
+      if (zone === 'hand') {
+        if (state.points.rightHand) candidates.push(state.points.rightHand);
+        if (state.points.leftHand) candidates.push(state.points.leftHand);
+      } else if (zone === 'head') {
+        if (state.points.head) candidates.push(state.points.head);
+        candidates.push(pointIn(0, 0.62), pointIn(0, 0.55), pointIn(0.08, 0.6), pointIn(-0.08, 0.6));
+      } else if (zone === 'body') {
+        candidates.push(pointIn(0, 0.15), pointIn(0, 0), pointIn(0, -0.15), pointIn(0, -0.3), pointIn(0.1, 0.1), pointIn(-0.1, 0.1));
+      }
+      for (const candidate of candidates) {
+        await moveTo(candidate.x, candidate.y);
+        const hover = await api();
+        if (hover.zone === zone) return { point: candidate, hover };
+      }
+      return { point: candidates[0] || null, hover: await api() };
+    };
 
     // Character is loaded and procedural idle is running.
     const initial = await api();
@@ -146,67 +165,20 @@ async function run() {
     check('chat panel starts closed', initial.panelHidden === true);
 
     // Zones under the pointer: hand, head, body.
-    const handPoint = initial.points.rightHand || initial.points.leftHand;
-    const handWorks = Boolean(handPoint);
-    if (handWorks) {
-      await moveTo(handPoint.x, handPoint.y);
-      const hover = await api();
-      check('hand zone hovers as hand', hover.zone === 'hand', `zone=${hover.zone} side=${hover.handSide}`);
-    } else {
-      check('hand zone hovers as hand', false, 'no hand point projected');
-    }
-
-    const headPoint = initial.points.head || pointIn(0, 0.62);
-    await moveTo(headPoint.x, headPoint.y);
-    const headHover = await api();
-    check('head zone hovers as head', headHover.zone === 'head', `zone=${headHover.zone}`);
-
-    let bodyPoint = null;
-    let bodyHover = null;
-    for (const ny of [0.15, 0, -0.15, -0.3]) {
-      const candidate = pointIn(0, ny);
-      await moveTo(candidate.x, candidate.y);
-      const hover = await api();
-      if (hover.zone === 'body') {
-        bodyPoint = candidate;
-        bodyHover = hover;
-        break;
-      }
-    }
-    if (!bodyPoint) {
-      bodyPoint = pointIn(0, -0.2);
-      bodyHover = await api();
-    }
-    check('body zone hovers as body', Boolean(bodyHover) && bodyHover.zone === 'body', `zone=${bodyHover ? bodyHover.zone : 'none'}`);
-
-    // Drag must not trigger a click reaction or the chat.
-    const beforeDrag = await api();
-    await dispatch('mousedown', { clientX: bodyPoint.x, clientY: bodyPoint.y, screenX: bodyPoint.x, screenY: bodyPoint.y });
-    await dispatch('mousemove', { clientX: bodyPoint.x + 40, clientY: bodyPoint.y, screenX: bodyPoint.x + 40, screenY: bodyPoint.y });
-    await sleep(60);
-    await dispatch('mouseup', { clientX: bodyPoint.x + 40, clientY: bodyPoint.y, screenX: bodyPoint.x + 40, screenY: bodyPoint.y });
-    await sleep(380);
-    const afterDrag = await api();
-    check('drag does not click or open chat', afterDrag.panelHidden === true && afterDrag.lastZoneAt.body === beforeDrag.lastZoneAt.body, `panelHidden=${afterDrag.panelHidden} bodyAt=${afterDrag.lastZoneAt.body}`);
-
-    // Double click still waves and does not trigger a zone click or chat.
-    await moveTo(bodyPoint.x, bodyPoint.y);
-    await dispatch('mousedown', { clientX: bodyPoint.x, clientY: bodyPoint.y, screenX: bodyPoint.x, screenY: bodyPoint.y });
-    await sleep(40);
-    await dispatch('mouseup', { clientX: bodyPoint.x, clientY: bodyPoint.y, screenX: bodyPoint.x, screenY: bodyPoint.y });
-    await sleep(60);
-    await dispatch('mousedown', { clientX: bodyPoint.x, clientY: bodyPoint.y, screenX: bodyPoint.x, screenY: bodyPoint.y });
-    await sleep(40);
-    await dispatch('mouseup', { clientX: bodyPoint.x, clientY: bodyPoint.y, screenX: bodyPoint.x, screenY: bodyPoint.y });
-    await dispatch('dblclick', { clientX: bodyPoint.x, clientY: bodyPoint.y });
-    await sleep(420);
-    const afterDbl = await api();
-    check('double click waves', afterDbl.waveUntil > afterDbl.elapsed, `wave=${(afterDbl.waveUntil - afterDbl.elapsed).toFixed(2)}s`);
-    check('double click leaves chat closed and body idle', afterDbl.panelHidden === true && afterDbl.lastZoneAt.body === beforeDrag.lastZoneAt.body, `panelHidden=${afterDbl.panelHidden}`);
+    const handFind = await findZonePoint('hand');
+    check('hand zone hovers as hand', Boolean(handFind.point) && handFind.hover.zone === 'hand', `zone=${handFind.hover.zone} side=${handFind.hover.handSide}`);
+    const headFind = await findZonePoint('head');
+    const headPoint = headFind.point || pointIn(0, 0.62);
+    check('head zone hovers as head', headFind.hover.zone === 'head', `zone=${headFind.hover.zone}`);
+    const bodyFind = await findZonePoint('body');
+    const bodyPoint = bodyFind.point || pointIn(0, -0.2);
+    check('body zone hovers as body', bodyFind.hover.zone === 'body', `zone=${bodyFind.hover.zone}`);
 
     // Hand click = high five (+ chat still opens, as a normal click does).
-    if (handPoint) {
-      await clickAt(handPoint.x, handPoint.y);
+    if (handFind.point) {
+      const freshHand = await findZonePoint('hand');
+      const clickHand = freshHand.point || handFind.point;
+      await clickAt(clickHand.x, clickHand.y);
       const afterHand = await api();
       check('clicking the hand triggers a high five', afterHand.lastZoneAt.hand > 0 && afterHand.highFiveUntil > afterHand.elapsed, `highFive=${(afterHand.highFiveUntil - afterHand.elapsed).toFixed(2)}s`);
       check('hand click keeps click-to-chat', afterHand.panelHidden === false);
@@ -214,31 +186,68 @@ async function run() {
     }
 
     // Body click = shy or surprised (+ chat still opens).
-    await clickAt(bodyPoint.x, bodyPoint.y);
+    const freshBody = await findZonePoint('body');
+    const clickBody = freshBody.point || bodyPoint;
+    await clickAt(clickBody.x, clickBody.y);
     const afterBody = await api();
     const bodyReaction = afterBody.shyUntil > afterBody.elapsed || afterBody.startleUntil > afterBody.elapsed;
     check('clicking the body triggers shy or surprised', afterBody.lastZoneAt.body > 0 && bodyReaction, `shy=${afterBody.shyUntil > afterBody.elapsed} startle=${afterBody.startleUntil > afterBody.elapsed}`);
     check('body click keeps click-to-chat', afterBody.panelHidden === false);
     await closeChat();
 
+    // Drag must not trigger a click reaction or the chat.
+    const dragPoint = (await findZonePoint('body')).point || bodyPoint;
+    const beforeDrag = await api();
+    await dispatch('mousedown', { clientX: dragPoint.x, clientY: dragPoint.y, screenX: dragPoint.x, screenY: dragPoint.y });
+    await dispatch('mousemove', { clientX: dragPoint.x + 40, clientY: dragPoint.y, screenX: dragPoint.x + 40, screenY: dragPoint.y });
+    await sleep(60);
+    await dispatch('mouseup', { clientX: dragPoint.x + 40, clientY: dragPoint.y, screenX: dragPoint.x + 40, screenY: dragPoint.y });
+    await sleep(380);
+    const afterDrag = await api();
+    check('drag does not click or open chat', afterDrag.panelHidden === true && afterDrag.lastZoneAt.body === beforeDrag.lastZoneAt.body, `panelHidden=${afterDrag.panelHidden} bodyAt=${afterDrag.lastZoneAt.body}`);
+
+    // Double click still waves and does not trigger a zone click or chat.
+    const dblPoint = (await findZonePoint('body')).point || bodyPoint;
+    const beforeDbl = await api();
+    await dispatch('mousedown', { clientX: dblPoint.x, clientY: dblPoint.y, screenX: dblPoint.x, screenY: dblPoint.y });
+    await sleep(40);
+    await dispatch('mouseup', { clientX: dblPoint.x, clientY: dblPoint.y, screenX: dblPoint.x, screenY: dblPoint.y });
+    await sleep(60);
+    await dispatch('mousedown', { clientX: dblPoint.x, clientY: dblPoint.y, screenX: dblPoint.x, screenY: dblPoint.y });
+    await sleep(40);
+    await dispatch('mouseup', { clientX: dblPoint.x, clientY: dblPoint.y, screenX: dblPoint.x, screenY: dblPoint.y });
+    await dispatch('dblclick', { clientX: dblPoint.x, clientY: dblPoint.y });
+    await sleep(420);
+    const afterDbl = await api();
+    check('double click waves', afterDbl.waveUntil > afterDbl.elapsed, `wave=${(afterDbl.waveUntil - afterDbl.elapsed).toFixed(2)}s`);
+    check('double click leaves chat closed and body idle', afterDbl.panelHidden === true && afterDbl.lastZoneAt.body === beforeDbl.lastZoneAt.body, `panelHidden=${afterDbl.panelHidden}`);
+
+    // Wait for the wave to finish so the raised hand does not cover the head.
+    for (let i = 0; i < 20; i++) {
+      const state = await api();
+      if (state.waveUntil <= state.elapsed) break;
+      await sleep(150);
+    }
+
     // Head pat: move the mouse back and forth over her head.
-    await moveTo(headPoint.x, headPoint.y);
+    const patPoint = (await findZonePoint('head')).point || headPoint;
     for (let i = 0; i < 4; i++) {
-      const x = headPoint.x + (i % 2 === 0 ? 28 : -28);
-      await moveTo(x, headPoint.y);
+      const x = patPoint.x + (i % 2 === 0 ? 28 : -28);
+      await moveTo(x, patPoint.y);
     }
     const afterPat = await api();
     check('head pat makes her happy', afterPat.lastZoneAt.head > 0 && afterPat.happyUntil > afterPat.elapsed, `happy=${(afterPat.happyUntil - afterPat.elapsed).toFixed(2)}s`);
     const patTime = afterPat.lastZoneAt.head;
     for (let i = 0; i < 4; i++) {
-      const x = headPoint.x + (i % 2 === 0 ? 28 : -28);
-      await moveTo(x, headPoint.y);
+      const x = patPoint.x + (i % 2 === 0 ? 28 : -28);
+      await moveTo(x, patPoint.y);
     }
     const afterPat2 = await api();
     check('head pat has a cooldown', afterPat2.lastZoneAt.head === patTime, `last=${afterPat2.lastZoneAt.head}`);
 
     // A single click on the head still opens the chat.
-    await clickAt(headPoint.x, headPoint.y);
+    const headClickPoint = (await findZonePoint('head')).point || headPoint;
+    await clickAt(headClickPoint.x, headClickPoint.y);
     const afterHeadClick = await api();
     check('clicking the head keeps click-to-chat', afterHeadClick.panelHidden === false);
     await closeChat();
