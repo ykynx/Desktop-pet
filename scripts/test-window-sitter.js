@@ -95,7 +95,8 @@ async function run() {
         right: viewPhysical.x + viewPhysical.width,
         bottom: viewPhysical.y + viewPhysical.height,
         snapPx,
-        selfPid: process.pid
+        // The test window shares this Electron process; pass 0 so the helper does not skip it.
+        selfPid: 0
       },
       4000
     );
@@ -111,6 +112,7 @@ async function run() {
     events.length = 0;
     sitter.attach(hwnd);
     await sleep(700);
+    events.length = 0;
     const moved = { x: bounds.x + 30, y: bounds.y + 25, width: bounds.width, height: bounds.height };
     target.setBounds(moved);
     const move = await waitForEvent(events, (event) => event.type === 'move' && event.rect, 3000);

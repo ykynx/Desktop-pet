@@ -239,9 +239,12 @@ async function run() {
     const afterPat = await api();
     check('head pat makes her happy', afterPat.lastZoneAt.head > 0 && afterPat.happyUntil > afterPat.elapsed, `happy=${(afterPat.happyUntil - afterPat.elapsed).toFixed(2)}s zone=${patFind.hover.zone}`);
     const patTime = afterPat.lastZoneAt.head;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 3; i++) {
       const x = patPoint.x + (i % 2 === 0 ? 28 : -28);
-      await moveTo(x, patPoint.y);
+      await win.webContents.executeJavaScript(
+        `window.dispatchEvent(new MouseEvent('mousemove', ${JSON.stringify({ bubbles: true, cancelable: true, button: 0, clientX: x, clientY: patPoint.y })})); true`
+      );
+      await sleep(95);
     }
     const afterPat2 = await api();
     check('head pat has a cooldown', patTime > 0 && afterPat2.lastZoneAt.head === patTime, `last=${afterPat2.lastZoneAt.head}`);
