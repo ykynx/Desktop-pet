@@ -1,0 +1,28 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const commonFiles = ['main.js', 'preload.js', 'scripts/copy-vendor.js', 'lib/memory.js'];
+const moduleFiles = ['renderer.js', 'scripts/test-memory.mjs'];
+let failed = false;
+
+for (const file of commonFiles) {
+  try {
+    new vm.Script(fs.readFileSync(file, 'utf8'), { filename: file });
+    console.log('Syntax OK:', file);
+  } catch (error) {
+    failed = true;
+    console.error('Syntax error in', file, ':', error.message);
+  }
+}
+
+for (const file of moduleFiles) {
+  try {
+    new vm.SourceTextModule(fs.readFileSync(file, 'utf8'), { identifier: file });
+    console.log('Syntax OK (module):', file);
+  } catch (error) {
+    failed = true;
+    console.error('Syntax error in', file, ':', error.message);
+  }
+}
+
+if (failed) process.exit(1);

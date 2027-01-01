@@ -23,6 +23,12 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Syntax and unit checks
+        shell: pwsh
+        run: |
+          node --experimental-vm-modules scripts/check-syntax.mjs
+          node scripts/test-memory.mjs
+
       - name: Set version from run number
         shell: pwsh
         run: |

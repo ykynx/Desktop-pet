@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:;" />
   <link rel="icon" href="./assets/icon.png" />
   <title>Desktop Companion</title>
   <style>
@@ -293,6 +294,25 @@
       font: 13px/1.4 system-ui, sans-serif;
       text-align: center;
     }
+    /* Theme: premium dark with orange accents */
+    #panel { background: rgba(18, 15, 12, 0.96); border-right: 1px solid #3b2c1e; }
+    button { background: #ff8a3d; color: #1a1208; font-weight: 600; }
+    button:hover { background: #ff9d5c; }
+    button.icon { background: transparent; color: #ffd9bd; font-weight: 500; }
+    button.secondary { background: #3a2e24; color: #ffe6d1; }
+    .menu-grid button, .menu-row button, .char-list button { background: #332619; color: #ffe9d6; }
+    .menu-grid button:hover, .menu-row button:hover, .char-list button:hover { background: #ff8a3d; color: #1a1208; }
+    .char-list button.active { background: #ff8a3d; color: #1a1208; }
+    input, select, textarea { background: #17120d; border-color: #4a3827; color: #fff3e6; }
+    .msg.user { background: #ff8a3d; color: #1a1208; }
+    .msg.bot { background: #2a2119; color: #fff3e6; }
+    .msg.error { background: #5a2330; color: #ffd7de; }
+    .msg.confirm { background: #33281f; }
+    .hint { color: #b8a595; }
+    header strong { color: #ffb27d; }
+    input:focus, select:focus, textarea:focus { outline: 1px solid #ff8a3d; }
+    .memory-item { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .memory-item button { padding: 2px 8px; font-size: 11px; }
   </style>
   <script type="importmap">
   {
@@ -466,9 +486,31 @@
         <input id="startWithWindows" type="checkbox" />
         Start with Windows
       </label>
+      <label>Performance mode
+        <select id="perfMode">
+          <option value="low">Battery / Low Power</option>
+          <option value="balanced">Balanced</option>
+          <option value="high">High Performance</option>
+        </select>
+      </label>
       <label class="row-label">
-        <input id="perfMode" type="checkbox" />
-        Performance mode (lighter on old PCs)
+        <input id="memoryEnabled" type="checkbox" checked />
+        Remember things about me
+      </label>
+      <div id="memoryList" class="hint"></div>
+      <button id="memoryClear" type="button" class="secondary">Clear memory</button>
+      <label class="row-label">
+        <input id="proactiveEnabled" type="checkbox" />
+        Occasional proactive chat
+      </label>
+      <label>Proactive frequency
+        <select id="proactiveMinutes">
+          <option value="5">Every 5 minutes</option>
+          <option value="10">Every 10 minutes</option>
+          <option value="15">Every 15 minutes</option>
+          <option value="30">Every 30 minutes</option>
+          <option value="60">Every 60 minutes</option>
+        </select>
       </label>
 
       <button id="saveSettings" type="button">Save</button>

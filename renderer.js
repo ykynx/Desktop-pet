@@ -41,6 +41,11 @@ const scaleSliderEl = document.getElementById('scaleSlider');
 const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
 const perfModeEl = document.getElementById('perfMode');
+const memoryEnabledEl = document.getElementById('memoryEnabled');
+const memoryListEl = document.getElementById('memoryList');
+const memoryClearEl = document.getElementById('memoryClear');
+const proactiveEnabledEl = document.getElementById('proactiveEnabled');
+const proactiveMinutesEl = document.getElementById('proactiveMinutes');
 const vrmNameEl = document.getElementById('vrmName');
 const chooseVrmButton = document.getElementById('chooseVrmButton');
 const voiceEnabledEl = document.getElementById('voiceEnabled');
@@ -109,7 +114,8 @@ let keyStatus = {};
 const BASE_WIDTH = 420;
 const BASE_HEIGHT = 640;
 const ASPECT = BASE_WIDTH / BASE_HEIGHT;
-const bootPerf = new URLSearchParams(window.location.search).get('perf') === '1';
+const bootPerfRaw = new URLSearchParams(window.location.search).get('perf') || 'balanced';
+const bootPerf = bootPerfRaw === 'low';
 
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: !bootPerf, powerPreference: 'low-power' });
 renderer.setPixelRatio(1);
@@ -255,7 +261,7 @@ let prevDancing = false;
 let subtitleTimer = null;
 let clipsLoaded = false;
 let clipsLoading = null;
-let perfMode = bootPerf;
+let perfLevel = ['low', 'balanced', 'high'].includes(bootPerfRaw) ? bootPerfRaw : 'balanced';
 let lastActiveAt = 0;
 let lastHoverCheck = 0;
 
@@ -561,6 +567,53 @@ function speakReply(text) {
   speakWith(text, currentVoiceProfile(), language, true);
 }
 
+async function refreshMemoryList() {
+  if (!memoryListEl || !api.getMemory) return;
+  let data = { facts: [] };
+  try {
+    data = await api.getMemory();
+  } catch (error) {
+    data = { facts: [] };
+  }
+  const facts = data && Array.isArray(data.facts) ? data.facts : [];
+  memoryListEl.innerHTML = '';
+  if (!facts.length) {
+    memoryListEl.textContent = 'Nothing remembered yet.';
+    return;
+  }
+  for (const fact of facts) {
+    const row = document.createElement('div');
+    row.className = 'memory-item';
+    const label = document.createElement('span');
+    label.textContent = fact;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = 'x';
+    remove.addEventListener('click', async () => {
+      try {
+        await api.deleteMemoryFact(fact);
+      } catch (error) {
+        // Ignore delete errors.
+      }
+      refreshMemoryList();
+    });
+    row.append(label, remove);
+    memoryListEl.appendChild(row);
+  }
+}
+
+if (memoryClearEl) {
+  memoryClearEl.addEventListener('click', async () => {
+    try {
+      await api.clearMemory();
+    } catch (error) {
+      // Ignore clear errors.
+    }
+    refreshMemoryList();
+  });
+}
+
 function populateVoiceSelect(selectedURI) {
   refreshVoices();
   voiceSelectEl.innerHTML = '';
@@ -654,7 +707,11 @@ async function openSettings() {
     scaleSliderEl.value = String(scaleValue);
     scaleValueEl.textContent = `${Math.round(scaleValue * 100)}%`;
     startWithWindowsEl.checked = Boolean(settings.startWithWindows);
-    perfModeEl.checked = settings.perfMode === true;
+    perfModeEl.value = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : 'balanced';
+    memoryEnabledEl.checked = settings.memoryEnabled !== false;
+    proactiveEnabledEl.checked = settings.proactiveEnabled === true;
+    proactiveMinutesEl.value = String([5, 10, 15, 30, 60].includes(settings.proactiveMinutes) ? settings.proactiveMinutes : 15);
+    refreshMemoryList();
     vrmNameEl.textContent = settings.hasCustomVrm && settings.customVrmName
       ? settings.customVrmName
       : 'Using the included character';
@@ -897,7 +954,10 @@ saveSettingsButton.addEventListener('click', async () => {
     appsText: appsTextEl.value,
     scale: parseFloat(scaleSliderEl.value),
     startWithWindows: startWithWindowsEl.checked,
-    perfMode: perfModeEl.checked,
+    perfMode: perfModeEl.value,
+    memoryEnabled: memoryEnabledEl.checked,
+    proactiveEnabled: proactiveEnabledEl.checked,
+    proactiveMinutes: parseInt(proactiveMinutesEl.value, 10),
     voiceEnabled: voiceEnabledEl.checked,
     voiceVolume: parseFloat(voiceVolumeEl.value),
     morningGreeting: morningGreetingEl.checked,
@@ -1105,7 +1165,7 @@ function loadCharacter(url) {
     try {
       if (VRMUtils && typeof VRMUtils.removeUnnecessaryVertices === 'function') VRMUtils.removeUnnecessaryVertices(gltf.scene);
       if (VRMUtils && typeof VRMUtils.combineSkeletons === 'function') VRMUtils.combineSkeletons(gltf.scene);
-      downscaleTextures(gltf.scene, perfMode ? 1024 : 2048);
+      downscaleTextures(gltf.scene, bootPerf ? 1024 : 2048);
     } catch (error) {
       // Optimizations are optional.
     }
@@ -1727,6 +1787,14 @@ if (api && api.onPlayClip) {
   });
 }
 
+if (api && api.onProactive) {
+  api.onProactive(() => {
+    if (chatOpen || dragging || currentClip || sleepWeight > 0.4) return;
+    const hour = new Date().getHours();
+    playEventClip([hour >= 23 || hour < 6 ? 'sleepy' : 'bored', 'think', 'happy'], 'proactive', 0);
+  });
+}
+
 if (api && api.onGlobalPointer) {
   api.onGlobalPointer((value) => {
     if (value && Number.isFinite(value.x) && Number.isFinite(value.y)) {
@@ -1792,8 +1860,9 @@ function startWithSettings(settings) {
     clipVolume = Number.isFinite(settings.clipVolume) ? settings.clipVolume : 0.9;
     clipMuted = settings.clipMuted === true;
     talkLess = settings.talkLess === true;
-    perfMode = settings.perfMode === true || bootPerf;
-    if (contactShadow) contactShadow.visible = !perfMode;
+    perfLevel = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : (bootPerf ? 'low' : 'balanced');
+    renderer.setPixelRatio(perfLevel === 'high' ? 1.25 : 1);
+    if (contactShadow) contactShadow.visible = perfLevel !== 'low';
   }
   refreshVoices();
   setTimeout(() => {
@@ -2306,7 +2375,9 @@ function animate(now) {
   }
 
   const idleSlow = !chatOpen && !dragging && !currentClip && !talking && waveWeight < 0.05 && danceWeight < 0.05 && elapsed - lastActiveAt > 5;
-  const frameMs = idleSlow ? 1000 / 15 : (perfMode ? 1000 / 22 : FRAME_MS);
+  const idleFps = perfLevel === 'low' ? 12 : 15;
+  const activeFps = perfLevel === 'low' ? 20 : 30;
+  const frameMs = 1000 / (idleSlow ? idleFps : activeFps);
   if (lastFrameTime && now - lastFrameTime < frameMs) return;
 
   const dt = lastFrameTime ? Math.min((now - lastFrameTime) / 1000, 0.1) : 0;

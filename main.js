@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const memoryStore = require('./lib/memory.js');
 
 const APP_SCHEME = 'app';
 const IDLE_SECONDS = 120;
@@ -34,6 +35,12 @@ const PROVIDER_LABELS = {
   lmstudio: 'LM Studio',
   custom: 'Custom'
 };
+
+function normalizePerfMode(value) {
+  if (value === true) return 'low';
+  if (value === false || value === undefined || value === null) return 'balanced';
+  return ['low', 'balanced', 'high'].includes(value) ? value : 'balanced';
+}
 
 function normalizeProvider(value) {
   if (value === 'cloud') return 'chatgpt';
@@ -109,7 +116,28 @@ let cpuHighCount = 0;
 let cpuLowCount = 0;
 
 let chatHistory = [];
+let chatMemory = { facts: [], history: [] };
 let chatBusy = false;
+let proactiveSentAt = Date.now();
+
+function memoryFile() {
+  return path.join(app.getPath('userData'), 'memory.json');
+}
+
+function persistMemory() {
+  chatMemory.history = chatHistory.slice(-20);
+  memoryStore.saveMemory(memoryFile(), chatMemory);
+}
+
+function rememberFromTurn(userText) {
+  try {
+    if (!loadSettings().memoryEnabled) return;
+    memoryStore.addFacts(chatMemory, userText);
+    persistMemory();
+  } catch (error) {
+    // Memory must never break chatting.
+  }
+}
 let chatAbort = null;
 let chatStopRequested = false;
 const CHAT_IDLE_TIMEOUT_MS = 30000;
@@ -126,7 +154,6 @@ function registerAppProtocol() {
       const url = new URL(request.url);
       let relativePath = decodeURIComponent(url.pathname);
       if (relativePath === '/' || relativePath === '') relativePath = '/index.html';
-      writeLog(`GET ${relativePath}`);
 
       if (relativePath === '/user-character.vrm') {
         const vrmPath = loadSettings().vrmPath;
@@ -169,6 +196,14 @@ function registerAppProtocol() {
   });
 }
 
+function isTrustedSender(event) {
+  const sender = event && event.sender;
+  if (!sender) return false;
+  if (mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents) return true;
+  if (welcomeWindow && !welcomeWindow.isDestroyed() && sender === welcomeWindow.webContents) return true;
+  return false;
+}
+
 function send(channel, value) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, value);
@@ -177,7 +212,13 @@ function send(channel, value) {
 
 function writeLog(line) {
   try {
-    fs.appendFileSync(path.join(app.getPath('userData'), 'renderer-console.log'), `[${new Date().toISOString()}] ${line}\n`);
+    const file = path.join(app.getPath('userData'), 'renderer-console.log');
+    try {
+      if (fs.statSync(file).size > 512 * 1024) fs.writeFileSync(file, '');
+    } catch (error) {
+      // File does not exist yet.
+    }
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${line}\n`);
   } catch (error) {
     // Ignore logging errors.
   }
@@ -470,7 +511,7 @@ function createWindow() {
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
   mouseIgnored = true;
 
-  mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${loadSettings().perfMode ? '1' : '0'}`);
+  mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${encodeURIComponent(loadSettings().perfMode)}`);
 
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) mainWindow.showInactive();
@@ -640,7 +681,10 @@ function loadSettings() {
     clipVolume: Number.isFinite(stored.clipVolume) ? Math.min(1, Math.max(0, stored.clipVolume)) : 0.9,
     clipMuted: stored.clipMuted === true,
     talkLess: stored.talkLess === true,
-    perfMode: stored.perfMode === true,
+    perfMode: normalizePerfMode(stored.perfMode),
+    memoryEnabled: stored.memoryEnabled !== false,
+    proactiveEnabled: stored.proactiveEnabled === true,
+    proactiveMinutes: Number.isFinite(stored.proactiveMinutes) ? Math.min(120, Math.max(5, Math.round(stored.proactiveMinutes))) : 15,
     voiceProfiles: sanitizeVoiceProfiles(stored.voiceProfiles)
   };
 }
@@ -1093,8 +1137,8 @@ async function executeAction(action) {
       }
       const child = spawn(action.target, [], { detached: true, stdio: 'ignore', shell: false });
       child.on('error', (error) => send('pc:message', `Could not open ${action.appName}: ${error.message}`));
+      child.once('spawn', () => send('pc:message', `Opened ${action.appName}.`));
       child.unref();
-      send('pc:message', `Opened ${action.appName}.`);
       return;
     }
 
@@ -1106,19 +1150,20 @@ async function executeAction(action) {
 
     if (action.type === 'volume') {
       if (action.direction === 'mute') {
-        await runPowerShell(keyTapScript(173, 1));
-        send('pc:message', 'Mute toggled.');
+        const ok = await runPowerShell(keyTapScript(173, 1));
+        send('pc:message', ok ? 'Mute toggled.' : 'Could not change the volume (PowerShell failed).');
       } else {
         const vk = action.direction === 'up' ? 175 : 174;
-        await runPowerShell(keyTapScript(vk, action.steps));
-        send('pc:message', action.direction === 'up' ? 'Volume up.' : 'Volume down.');
+        const ok = await runPowerShell(keyTapScript(vk, action.steps));
+        if (ok) send('pc:message', action.direction === 'up' ? 'Volume up.' : 'Volume down.');
+        else send('pc:message', 'Could not change the volume (PowerShell failed).');
       }
       return;
     }
 
     if (action.type === 'media_play_pause') {
-      await runPowerShell(keyTapScript(179, 1));
-      send('pc:message', 'Play/Pause sent.');
+      const ok = await runPowerShell(keyTapScript(179, 1));
+      send('pc:message', ok ? 'Play/Pause sent.' : 'Could not send Play/Pause (PowerShell failed).');
       return;
     }
 
@@ -1203,7 +1248,8 @@ ipcMain.handle('settings:get', () => {
   };
 });
 
-ipcMain.handle('settings:save', (_event, payload) => {
+ipcMain.handle('settings:save', (event, payload) => {
+  if (!isTrustedSender(event)) return { ok: false, error: 'Untrusted sender.' };
   const current = loadSettings();
   const provider = payload && PROVIDERS.includes(normalizeProvider(payload.provider)) ? normalizeProvider(payload.provider) : current.provider;
   const rawBaseUrl = payload && typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : current.baseUrl;
@@ -1230,7 +1276,10 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const clipVolume = payload && Number.isFinite(payload.clipVolume) ? Math.min(1, Math.max(0, payload.clipVolume)) : current.clipVolume;
   const clipMuted = payload && typeof payload.clipMuted === 'boolean' ? payload.clipMuted : current.clipMuted;
   const talkLess = payload && typeof payload.talkLess === 'boolean' ? payload.talkLess : current.talkLess;
-  const perfMode = payload && typeof payload.perfMode === 'boolean' ? payload.perfMode : current.perfMode;
+  const perfMode = payload && payload.perfMode !== undefined ? normalizePerfMode(payload.perfMode) : current.perfMode;
+  const memoryEnabled = payload && typeof payload.memoryEnabled === 'boolean' ? payload.memoryEnabled : current.memoryEnabled;
+  const proactiveEnabled = payload && typeof payload.proactiveEnabled === 'boolean' ? payload.proactiveEnabled : current.proactiveEnabled;
+  const proactiveMinutes = payload && Number.isFinite(payload.proactiveMinutes) ? Math.min(120, Math.max(5, Math.round(payload.proactiveMinutes))) : current.proactiveMinutes;
   const voiceProfiles = payload && payload.voiceProfiles && typeof payload.voiceProfiles === 'object'
     ? sanitizeVoiceProfiles(payload.voiceProfiles)
     : current.voiceProfiles;
@@ -1258,6 +1307,9 @@ ipcMain.handle('settings:save', (_event, payload) => {
       clipMuted,
       talkLess,
       perfMode,
+      memoryEnabled,
+      proactiveEnabled,
+      proactiveMinutes,
       voiceProfiles
     });
     if (payload && payload.removeKey) removeApiKey(provider);
@@ -1269,7 +1321,7 @@ ipcMain.handle('settings:save', (_event, payload) => {
     if (perfMode !== current.perfMode && mainWindow && !mainWindow.isDestroyed()) {
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${perfMode ? '1' : '0'}`);
+          mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${encodeURIComponent(perfMode)}`);
         }
       }, 250);
     }
@@ -1360,7 +1412,8 @@ ipcMain.handle('characters:list', () => {
   return { characters: listCharacters(), active, url };
 });
 
-ipcMain.handle('characters:select', (_event, id) => {
+ipcMain.handle('characters:select', (event, id) => {
+  if (!isTrustedSender(event)) return { ok: false };
   const valid = typeof id === 'string' && listCharacters().some((item) => item.id === id);
   if (!valid) return { ok: false };
   const settings = loadSettings();
@@ -1381,24 +1434,46 @@ ipcMain.handle('welcome:finish', (_event, payload) => {
 
 ipcMain.handle('chat:reset', () => {
   chatHistory = [];
+  persistMemory();
   return { ok: true };
 });
 
-ipcMain.handle('pc:keyword', async (_event, text) => {
+ipcMain.handle('memory:get', () => {
+  return { enabled: loadSettings().memoryEnabled, facts: chatMemory.facts.slice() };
+});
+
+ipcMain.handle('memory:delete', (_event, fact) => {
+  if (typeof fact !== 'string') return { ok: false };
+  chatMemory.facts = chatMemory.facts.filter((item) => item !== fact);
+  persistMemory();
+  return { ok: true, facts: chatMemory.facts.slice() };
+});
+
+ipcMain.handle('memory:clear', () => {
+  chatMemory.facts = [];
+  chatHistory = [];
+  persistMemory();
+  return { ok: true, facts: [] };
+});
+
+ipcMain.handle('pc:keyword', async (event, text) => {
+  if (!isTrustedSender(event)) return { handled: false };
   const action = parseKeywordCommand(text);
   if (!action) return { handled: false };
   await runAction(action);
   return { handled: true };
 });
 
-ipcMain.handle('pc:request', async (_event, rawAction) => {
+ipcMain.handle('pc:request', async (event, rawAction) => {
+  if (!isTrustedSender(event)) return { ok: false };
   const validated = validateAction(rawAction);
   if (!validated) return { ok: false };
   await runAction(validated);
   return { ok: true };
 });
 
-ipcMain.handle('pc:confirm-respond', async (_event, id, ok) => {
+ipcMain.handle('pc:confirm-respond', async (event, id, ok) => {
+  if (!isTrustedSender(event)) return { ok: false };
   const action = pendingConfirms.get(id);
   pendingConfirms.delete(id);
   if (!action) return { ok: false };
@@ -1407,7 +1482,8 @@ ipcMain.handle('pc:confirm-respond', async (_event, id, ok) => {
   return { ok: true };
 });
 
-ipcMain.handle('chat:send', async (_event, text) => {
+ipcMain.handle('chat:send', async (event, text) => {
+  if (!isTrustedSender(event)) return { ok: false, error: 'Untrusted sender.' };
   const message = typeof text === 'string' ? text.trim() : '';
   if (!message) return { ok: false, error: 'Empty message.' };
   if (chatBusy) return { ok: false, error: 'A reply is still in progress.' };
@@ -1437,8 +1513,10 @@ ipcMain.handle('chat:send', async (_event, text) => {
 
   writeLog(`chat request provider=${settings.provider} model=${settings.model} url=${endpoint}`);
 
+  let systemPrompt = buildSystemPrompt(settings);
+  if (settings.memoryEnabled) systemPrompt += memoryStore.memoryPrompt(chatMemory);
   const messages = [
-    { role: 'system', content: buildSystemPrompt(settings) },
+    { role: 'system', content: systemPrompt },
     ...chatHistory.slice(-16),
     { role: 'user', content: message }
   ];
@@ -1645,6 +1723,7 @@ ipcMain.handle('chat:send', async (_event, text) => {
       if (candidate && validateAction(candidate)) {
         chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: full });
         if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+        rememberFromTurn(message);
         return { ok: true, action: candidate };
       }
     }
@@ -1653,6 +1732,7 @@ ipcMain.handle('chat:send', async (_event, text) => {
 
     chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: full });
     if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+    rememberFromTurn(message);
     return { ok: true };
   } catch (error) {
     if (chatStopRequested) return { ok: true, stopped: true };
@@ -1888,6 +1968,10 @@ function startDailyWatch() {
           lastFoodDate = dateKey;
           send('daily:message', { kind: 'food' });
         }
+        if (settings.proactiveEnabled && current - proactiveSentAt >= settings.proactiveMinutes * 60 * 1000) {
+          proactiveSentAt = current;
+          send('proactive', {});
+        }
       }
     } catch (error) {
       // Ignore daily check errors.
@@ -1954,6 +2038,8 @@ if (!gotLock) {
     app.setAppUserModelId('com.desktopcompanion.app');
     registerAppProtocol();
     setupAutoUpdater();
+    chatMemory = memoryStore.loadMemory(memoryFile());
+    chatHistory = Array.isArray(chatMemory.history) ? chatMemory.history.slice(-16) : [];
 
     const startupSettings = loadSettings();
     uiScale = startupSettings.scale;
