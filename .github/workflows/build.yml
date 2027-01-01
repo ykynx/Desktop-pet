@@ -32,14 +32,32 @@ jobs:
       - name: Extract voice clips
         shell: pwsh
         run: |
-          if (Test-Path assets/voices.zip) {
-            $tmp = Join-Path $env:RUNNER_TEMP "voices_tmp"
+          New-Item -ItemType Directory -Force -Path assets/voices | Out-Null
+          $zips = @("assets/voices.zip", "assets/voices2.zip")
+          foreach ($zipPath in $zips) {
+            if (-not (Test-Path $zipPath)) { continue }
+            $tag = [System.IO.Path]::GetFileNameWithoutExtension($zipPath)
+            $tmp = Join-Path $env:RUNNER_TEMP ("voices_tmp_" + $tag)
             if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-            Expand-Archive -Path assets/voices.zip -DestinationPath $tmp -Force
-            New-Item -ItemType Directory -Force -Path assets/voices | Out-Null
-            Get-ChildItem -Path $tmp -Recurse -File | Where-Object { $_.Extension -match '^\.(wav|mp3|ogg|m4a)$' -or $_.Name -match '^(manifest\.json|lines\.txt|subtitles\.txt)$' } | ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path assets/voices $_.Name) -Force }
-            Write-Host ("Voice clips: " + (Get-ChildItem assets/voices -File | Measure-Object).Count)
+            Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+            Get-ChildItem -Path $tmp -Recurse -File | ForEach-Object {
+              $ext = $_.Extension.ToLower()
+              if ($ext -match '^\.(wav|mp3|ogg|m4a)$') {
+                $dest = Join-Path "assets/voices" $_.Name
+                if (Test-Path $dest) {
+                  $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
+                  $dest = Join-Path "assets/voices" ($base + "__" + $tag + $ext)
+                }
+                Copy-Item $_.FullName -Destination $dest -Force
+              } elseif ($_.Name -match '^(index|manifest).*\.json$' -or $_.Name -match '^(lines|subtitles).*\.txt$') {
+                $dest = Join-Path "assets/voices" $_.Name
+                if (Test-Path $dest) { $dest = Join-Path "assets/voices" ($tag + "_" + $_.Name) }
+                Copy-Item $_.FullName -Destination $dest -Force
+              }
+            }
+            Remove-Item $tmp -Recurse -Force
           }
+          Write-Host ("Voice clips: " + (Get-ChildItem assets/voices -File | Where-Object { $_.Extension -match '^\.(wav|mp3|ogg|m4a)$' } | Measure-Object).Count)
 
       - name: Build NSIS installer
         run: npx electron-builder --win nsis --x64 --publish never

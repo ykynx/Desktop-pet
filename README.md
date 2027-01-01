@@ -68,13 +68,9 @@ You can add your own `.vrm` characters:
 
 Please share only character models you have the right to share. VRoid Studio lets you export your own models, but sample models, models bought from stores, or models made by other people each have their own license — check it before uploading. The MIT license in this repository covers the code only, not the character models. When you add a model made by someone else, credit the creator in [CREDITS.md](CREDITS.md) and keep their license terms.
 
-## Custom offline voices (Piper)
+## Voice clips
 
-Besides the free Windows voices, each character can use a custom offline voice with Piper:
-
-1. Settings → Voice engine → **Piper (offline, free)** → **Install Piper + a voice for my language**. The app downloads Piper and a voice matching your language (Arabic, French or English) once, then everything runs offline.
-2. Press **Test voice**, then **Save**.
-3. Advanced: you can instead download `piper_windows_amd64.zip` from the Piper releases page yourself, plus any `voice.onnx` and `voice.onnx.json` from [piper-voices](https://huggingface.co/rhasspy/piper-voices), and pick them with **Piper folder** and **Choose voice (.onnx)**.
+Her voice comes from the clips in `assets/voices.zip` and `assets/voices2.zip` (extracted into `assets/voices` during the build). Files are grouped by name (`hello_3` → group `hello`) and a random clip from the right group is played for each event, never the same clip twice in a row. In Settings you can set the clip volume, mute all sounds, or enable **Talk less**.
 
 ## Privacy
 
