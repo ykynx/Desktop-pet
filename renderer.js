@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 
 const api = window.companion;
 const canvas = document.getElementById('stage');
@@ -40,6 +40,7 @@ const appsTextEl = document.getElementById('appsText');
 const scaleSliderEl = document.getElementById('scaleSlider');
 const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
+const perfModeEl = document.getElementById('perfMode');
 const vrmNameEl = document.getElementById('vrmName');
 const chooseVrmButton = document.getElementById('chooseVrmButton');
 const voiceEnabledEl = document.getElementById('voiceEnabled');
@@ -108,9 +109,10 @@ let keyStatus = {};
 const BASE_WIDTH = 420;
 const BASE_HEIGHT = 640;
 const ASPECT = BASE_WIDTH / BASE_HEIGHT;
+const bootPerf = new URLSearchParams(window.location.search).get('perf') === '1';
 
-const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: !bootPerf, powerPreference: 'low-power' });
+renderer.setPixelRatio(1);
 renderer.setSize(BASE_WIDTH, BASE_HEIGHT, false);
 renderer.setClearColor(0x000000, 0);
 
@@ -251,6 +253,11 @@ let lastClipByKey = {};
 let lastSpontaneousAt = -999;
 let prevDancing = false;
 let subtitleTimer = null;
+let clipsLoaded = false;
+let clipsLoading = null;
+let perfMode = bootPerf;
+let lastActiveAt = 0;
+let lastHoverCheck = 0;
 
 const DAILY_TEXT = {
   ar: { morning: 'صباح الخير! أتمنى لك يوماً جميلاً.', water: 'حان وقت شرب الماء!', break: 'خذ استراحة قصيرة وتحرّك قليلاً.', food: 'حان وقت الأكل!' },
@@ -315,10 +322,24 @@ async function loadVoiceClips() {
   }
   voiceClips = clips;
   parseClipGroups(clips);
+  clipsLoaded = true;
+}
+
+function ensureClips() {
+  if (clipsLoaded) return Promise.resolve();
+  if (!clipsLoading) clipsLoading = loadVoiceClips();
+  return clipsLoading;
 }
 
 function playEventClip(groups, key, cooldownMs) {
-  if (!voiceClips.length) return false;
+  if (!voiceClips.length) {
+    if (!clipsLoaded && !clipsLoading) {
+      ensureClips().then(() => {
+        if (voiceClips.length) playEventClip(groups, key, 0);
+      });
+    }
+    return false;
+  }
   const now = performance.now();
   const cooldownKey = key || String(groups);
   if (cooldownMs && lastClipByKey[cooldownKey] && now - lastClipByKey[cooldownKey] < cooldownMs) return false;
@@ -633,6 +654,7 @@ async function openSettings() {
     scaleSliderEl.value = String(scaleValue);
     scaleValueEl.textContent = `${Math.round(scaleValue * 100)}%`;
     startWithWindowsEl.checked = Boolean(settings.startWithWindows);
+    perfModeEl.checked = settings.perfMode === true;
     vrmNameEl.textContent = settings.hasCustomVrm && settings.customVrmName
       ? settings.customVrmName
       : 'Using the included character';
@@ -737,14 +759,18 @@ async function sendChat() {
     if (bubble.textContent === '…') bubble.textContent = '';
     if (!result.stopped && bubble.textContent) {
       detectMood(bubble.textContent);
-      if (voiceClips.length) {
-        if (moodTargetSurprised > 0) playEventClip(['surprised', 'laugh', 'happy'], 'chat-reply', 1500);
-        else if (moodTargetSad > 0) playEventClip(['sad', 'think'], 'chat-reply', 1500);
-        else if (moodTargetHappy > 0) playEventClip([Math.random() < 0.5 ? 'laugh' : 'happy', 'cheer', 'compliment'], 'chat-reply', 1500);
-        else playEventClip(['compliment', 'done', 'yes', 'think'], 'chat-reply', 1500);
-      } else {
-        speakReply(bubble.textContent);
-      }
+      const applyMoodClip = () => {
+        if (voiceClips.length) {
+          if (moodTargetSurprised > 0) playEventClip(['surprised', 'laugh', 'happy'], 'chat-reply', 1500);
+          else if (moodTargetSad > 0) playEventClip(['sad', 'think'], 'chat-reply', 1500);
+          else if (moodTargetHappy > 0) playEventClip([Math.random() < 0.5 ? 'laugh' : 'happy', 'cheer', 'compliment'], 'chat-reply', 1500);
+          else playEventClip(['compliment', 'done', 'yes', 'think'], 'chat-reply', 1500);
+        } else {
+          speakReply(bubble.textContent);
+        }
+      };
+      if (clipsLoaded) applyMoodClip();
+      else ensureClips().then(applyMoodClip);
     }
   } else {
     bubble.className = 'msg bot error';
@@ -871,6 +897,7 @@ saveSettingsButton.addEventListener('click', async () => {
     appsText: appsTextEl.value,
     scale: parseFloat(scaleSliderEl.value),
     startWithWindows: startWithWindowsEl.checked,
+    perfMode: perfModeEl.checked,
     voiceEnabled: voiceEnabledEl.checked,
     voiceVolume: parseFloat(voiceVolumeEl.value),
     morningGreeting: morningGreetingEl.checked,
@@ -1004,6 +1031,40 @@ function updateAudio(dt) {
 const loader = new GLTFLoader();
 loader.register((parser) => new VRMLoaderPlugin(parser));
 
+function downscaleTextures(root, maxSize) {
+  const seen = new Set();
+  root.traverse((object) => {
+    const materials = object.material ? (Array.isArray(object.material) ? object.material : [object.material]) : [];
+    for (const material of materials) {
+      if (!material) continue;
+      for (const key of Object.keys(material)) {
+        const value = material[key];
+        if (!value || !value.isTexture || !value.image || seen.has(value)) continue;
+        const image = value.image;
+        const w = image.width || 0;
+        const h = image.height || 0;
+        if (!w || !h || (w <= maxSize && h <= maxSize)) continue;
+        seen.add(value);
+        try {
+          const scale = maxSize / Math.max(w, h);
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const c = document.createElement('canvas');
+          c.width = cw;
+          c.height = ch;
+          const ctx = c.getContext('2d');
+          if (!ctx) continue;
+          ctx.drawImage(image, 0, 0, cw, ch);
+          value.image = c;
+          value.needsUpdate = true;
+        } catch (error) {
+          // Keep the original texture.
+        }
+      }
+    }
+  });
+}
+
 function loadCharacter(url) {
   if (vrm) {
     scene.remove(vrm.scene);
@@ -1039,6 +1100,14 @@ function loadCharacter(url) {
     if (!vrm) {
       showMessage('The character file is not a valid VRM model.');
       return;
+    }
+
+    try {
+      if (VRMUtils && typeof VRMUtils.removeUnnecessaryVertices === 'function') VRMUtils.removeUnnecessaryVertices(gltf.scene);
+      if (VRMUtils && typeof VRMUtils.combineSkeletons === 'function') VRMUtils.combineSkeletons(gltf.scene);
+      downscaleTextures(gltf.scene, perfMode ? 1024 : 2048);
+    } catch (error) {
+      // Optimizations are optional.
     }
 
     const isVrm0 = vrm.meta && vrm.meta.metaVersion === '0';
@@ -1197,10 +1266,9 @@ function updateHover() {
     return;
   }
 
-  raycaster.setFromCamera(pointerNdc, camera);
-  const hits = raycaster.intersectObject(vrm.scene, true);
-  overBody = hits.length > 0;
-  overHead = hits.length > 0 && hits[0].point.y > headWorldY - 0.15;
+  const inside = (pointerNdc.x / 0.36) ** 2 + ((pointerNdc.y + 0.05) / 0.98) ** 2 <= 1;
+  overBody = inside;
+  overHead = inside && pointerNdc.y > 0.45;
   document.body.style.cursor = overBody ? 'grab' : 'default';
   setIgnore(!overBody);
 }
@@ -1229,6 +1297,9 @@ window.addEventListener('mousemove', (event) => {
     return;
   }
 
+  const nowMs = performance.now();
+  if (nowMs - lastHoverCheck < 80) return;
+  lastHoverCheck = nowMs;
   updateHover();
 
   if (!dragging && overHead && vrm) {
@@ -1719,16 +1790,20 @@ function startWithSettings(settings) {
     clipVolume = Number.isFinite(settings.clipVolume) ? settings.clipVolume : 0.9;
     clipMuted = settings.clipMuted === true;
     talkLess = settings.talkLess === true;
+    perfMode = settings.perfMode === true || bootPerf;
+    if (contactShadow) contactShadow.visible = !perfMode;
   }
   refreshVoices();
-  loadVoiceClips().then(() => {
-    if (!voiceClips.length) return;
-    playEventClip(['welcome', 'hello'], 'startup', 999999);
-    setTimeout(() => {
-      const h = new Date().getHours();
-      playEventClip([h < 12 ? 'morning' : h < 17 ? 'afternoon' : h < 22 ? 'evening' : 'night', 'hello'], 'startup-time', 999999);
-    }, 2600);
-  });
+  setTimeout(() => {
+    ensureClips().then(() => {
+      if (!voiceClips.length) return;
+      playEventClip(['welcome', 'hello'], 'startup', 999999);
+      setTimeout(() => {
+        const h = new Date().getHours();
+        playEventClip([h < 12 ? 'morning' : h < 17 ? 'afternoon' : h < 22 ? 'evening' : 'night', 'hello'], 'startup-time', 999999);
+      }, 2600);
+    });
+  }, 5000);
   applyScale(settings && Number.isFinite(settings.scale) ? settings.scale : 1);
   if (api && api.getCharacters) {
     api.getCharacters()
@@ -2202,6 +2277,10 @@ function update(dt) {
     vrmaWeight += (0 - vrmaWeight) * Math.min(1, dt * 3);
   }
 
+  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
+    lastActiveAt = elapsed;
+  }
+
   vrm.update(dt);
 }
 
@@ -2216,7 +2295,8 @@ function animate(now) {
     return;
   }
 
-  const frameMs = sleepWeight > 0.7 ? 1000 / 12 : FRAME_MS;
+  const idleSlow = !chatOpen && !dragging && !currentClip && !talking && waveWeight < 0.05 && danceWeight < 0.05 && elapsed - lastActiveAt > 5;
+  const frameMs = idleSlow ? 1000 / 15 : (perfMode ? 1000 / 22 : FRAME_MS);
   if (lastFrameTime && now - lastFrameTime < frameMs) return;
 
   const dt = lastFrameTime ? Math.min((now - lastFrameTime) / 1000, 0.1) : 0;
@@ -2227,4 +2307,4 @@ function animate(now) {
 }
 
 requestAnimationFrame(animate);
-ensureAudioWatch();
+setTimeout(() => ensureAudioWatch(), 9000);

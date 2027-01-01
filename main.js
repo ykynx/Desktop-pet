@@ -470,7 +470,7 @@ function createWindow() {
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
   mouseIgnored = true;
 
-  mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html`);
+  mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${loadSettings().perfMode ? '1' : '0'}`);
 
   mainWindow.once('ready-to-show', () => {
     if (mainWindow) mainWindow.showInactive();
@@ -640,6 +640,7 @@ function loadSettings() {
     clipVolume: Number.isFinite(stored.clipVolume) ? Math.min(1, Math.max(0, stored.clipVolume)) : 0.9,
     clipMuted: stored.clipMuted === true,
     talkLess: stored.talkLess === true,
+    perfMode: stored.perfMode === true,
     voiceProfiles: sanitizeVoiceProfiles(stored.voiceProfiles)
   };
 }
@@ -889,6 +890,7 @@ function startFullscreenWatch() {
 
   const check = () => {
     if (fullscreenBusy) return;
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
     fullscreenBusy = true;
     runPowerShellCapture(foregroundFullscreenScript())
       .then((output) => {
@@ -904,8 +906,8 @@ function startFullscreenWatch() {
       });
   };
 
-  fullscreenTimer = setInterval(check, 10000);
-  setTimeout(check, 4000);
+  fullscreenTimer = setInterval(check, 60000);
+  setTimeout(check, 25000);
 }
 
 async function takeScreenshot() {
@@ -1228,6 +1230,7 @@ ipcMain.handle('settings:save', (_event, payload) => {
   const clipVolume = payload && Number.isFinite(payload.clipVolume) ? Math.min(1, Math.max(0, payload.clipVolume)) : current.clipVolume;
   const clipMuted = payload && typeof payload.clipMuted === 'boolean' ? payload.clipMuted : current.clipMuted;
   const talkLess = payload && typeof payload.talkLess === 'boolean' ? payload.talkLess : current.talkLess;
+  const perfMode = payload && typeof payload.perfMode === 'boolean' ? payload.perfMode : current.perfMode;
   const voiceProfiles = payload && payload.voiceProfiles && typeof payload.voiceProfiles === 'object'
     ? sanitizeVoiceProfiles(payload.voiceProfiles)
     : current.voiceProfiles;
@@ -1254,6 +1257,7 @@ ipcMain.handle('settings:save', (_event, payload) => {
       clipVolume,
       clipMuted,
       talkLess,
+      perfMode,
       voiceProfiles
     });
     if (payload && payload.removeKey) removeApiKey(provider);
@@ -1262,6 +1266,13 @@ ipcMain.handle('settings:save', (_event, payload) => {
     }
     applyLoginItem(startWithWindows);
     if (scale !== uiScale) applyWindowScale(scale);
+    if (perfMode !== current.perfMode && mainWindow && !mainWindow.isDestroyed()) {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${perfMode ? '1' : '0'}`);
+        }
+      }, 250);
+    }
     return { ok: true, hasKey: hasSavedKey(provider), keyStatus: keyStatus() };
   } catch (error) {
     return { ok: false, error: error.message || 'Could not save settings.' };
@@ -1908,7 +1919,7 @@ function startCursorWatch() {
     } catch (error) {
       // Ignore cursor errors.
     }
-  }, 100);
+  }, 200);
 }
 
 ipcMain.on('chat:window', (_event, open) => {
@@ -1963,11 +1974,12 @@ if (!gotLock) {
 
     createWindow();
     createTray();
-    startIdleWatch();
-    startCpuWatch();
-    startFullscreenWatch();
-    startCursorWatch();
-    startDailyWatch();
+    setTimeout(startIdleWatch, 4000);
+    setTimeout(startCpuWatch, 5000);
+    setTimeout(startFullscreenWatch, 22000);
+    setTimeout(startCursorWatch, 3000);
+    setTimeout(startDailyWatch, 8000);
+    setTimeout(() => checkForUpdates(false), 12000);
 
     if (!startupSettings.welcomed) {
       createWelcomeWindow();
