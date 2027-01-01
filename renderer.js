@@ -1137,6 +1137,8 @@ function loadCharacter(url) {
     bones.leftLowerArm = humanoid.getNormalizedBoneNode('leftLowerArm');
     bones.rightUpperArm = humanoid.getNormalizedBoneNode('rightUpperArm');
     bones.rightLowerArm = humanoid.getNormalizedBoneNode('rightLowerArm');
+    bones.leftHand = humanoid.getNormalizedBoneNode('leftHand');
+    bones.rightHand = humanoid.getNormalizedBoneNode('rightHand');
     bones.leftUpperLeg = humanoid.getNormalizedBoneNode('leftUpperLeg');
     bones.leftLowerLeg = humanoid.getNormalizedBoneNode('leftLowerLeg');
     bones.rightUpperLeg = humanoid.getNormalizedBoneNode('rightUpperLeg');
@@ -2057,8 +2059,10 @@ function update(dt) {
   neckRz += 0.02 * nHead * idleBase;
   luaRz += 0.05 * nArm * idleBase;
   ruaRz += 0.05 * nArm2 * idleBase;
-  llaRz += (0.16 + 0.05 * nArm) * idleBase;
-  rlaRz += (-0.16 + 0.05 * nArm2) * idleBase;
+  llaRy += (-0.24 - 0.07 * nArm) * idleBase;
+  rlaRy += (0.24 + 0.07 * nArm2) * idleBase;
+  llaRx += 0.05 * nArm * idleBase;
+  rlaRx += 0.05 * nArm2 * idleBase;
   luaRx += 0.04 * nArm * idleBase;
   ruaRx += 0.04 * nArm2 * idleBase;
 
@@ -2123,10 +2127,10 @@ function update(dt) {
     rulRx += (-0.04 + 0.52 * stride * swing2) * walkWeight;
     lllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2))) * walkWeight;
     rllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2 + Math.PI))) * walkWeight;
+    llaRy += -(0.28 + 0.22 * Math.max(0, swing)) * walkWeight;
+    rlaRy += (0.28 + 0.22 * Math.max(0, swing2)) * walkWeight;
     luaRx += -0.4 * stride * swing * walkWeight;
     ruaRx += 0.4 * stride * swing2 * walkWeight;
-    llaRx += 0.15 * walkWeight;
-    rlaRx += 0.15 * walkWeight;
     hipsRy += 0.09 * swing * walkWeight;
     hipsRz += 0.055 * swing * walkWeight;
     chestRy += -0.1 * swing * walkWeight;
@@ -2143,6 +2147,8 @@ function update(dt) {
     rllRx += (0.45 + 0.2 * Math.sin(elapsed * 8 + 1)) * dragWeight;
     luaRz += 0.5 * dragWeight;
     ruaRz += -0.5 * dragWeight;
+    llaRy += -0.65 * dragWeight;
+    rlaRy += 0.65 * dragWeight;
     hipsRy += 0.1 * Math.sin(elapsed * 3.1) * dragWeight;
     hipsRx += 0.06 * Math.sin(elapsed * 4.3) * dragWeight;
     headRx += 0.08 * Math.sin(elapsed * 5.2) * dragWeight;
@@ -2164,6 +2170,8 @@ function update(dt) {
       headRx += 0.18 * bend + 0.12 * Math.exp(-landT * 4) * Math.sin(landT * 16);
       luaRz += 0.35 * bend;
       ruaRz += -0.35 * bend;
+      llaRy += -0.45 * bend;
+      rlaRy += 0.45 * bend;
     }
   }
 
@@ -2231,10 +2239,10 @@ function update(dt) {
     headRz += 0.04 * noise1(elapsed * 0.9 + 14.2) * talkEnv;
     const talkGesture = 0.5 + 0.5 * Math.sin(elapsed * 2.3 + 0.7);
     ruaRz -= (0.25 + 0.3 * talkGesture + 0.1 * noise1(elapsed * 1.1)) * talkEnv;
-    rlaRz -= (0.25 + 0.35 * talkGesture) * talkEnv;
+    rlaRy += (0.5 + 0.45 * talkGesture) * talkEnv;
     ruaRy += 0.2 * talkEnv;
     luaRz += 0.15 * talkEnv * talkGesture;
-    llaRz += 0.2 * talkEnv * talkGesture;
+    llaRy += -(0.4 + 0.35 * talkGesture) * talkEnv;
   }
 
   vrm.scene.rotation.y = baseRotationY + walkDirValue * (Math.PI / 2) * turnWeight;
@@ -2257,17 +2265,19 @@ function update(dt) {
   applyOffset(bones.rightUpperLeg, rulRx, rulRy, rulRz);
   applyOffset(bones.rightLowerLeg, rllRx, 0, 0);
 
-  const fingerA = 0.12 + 0.04 * noise1(elapsed * 0.9 + 3.3);
-  const fingerB = 0.12 + 0.04 * noise1(elapsed * 0.8 + 17.9);
-  const fingerC = 0.1 + 0.04 * noise1(elapsed * 0.7 + 27.1);
-  applyOffset(bones.leftIndexProximal, fingerA, 0, 0.12);
-  applyOffset(bones.leftMiddleProximal, fingerB, 0, 0.14);
-  applyOffset(bones.leftRingProximal, fingerC, 0, 0.16);
-  applyOffset(bones.leftLittleProximal, fingerA, 0, 0.18);
-  applyOffset(bones.rightIndexProximal, fingerA, 0, -0.12);
-  applyOffset(bones.rightMiddleProximal, fingerB, 0, -0.14);
-  applyOffset(bones.rightRingProximal, fingerC, 0, -0.16);
-  applyOffset(bones.rightLittleProximal, fingerA, 0, -0.18);
+  const curlExtra = 0.16 * Math.abs(Math.sin(elapsed * 1.1)) + 0.22 * mouthWeight * Math.abs(Math.sin(elapsed * 2.4)) + 0.18 * dragWeight;
+  const curlL = 0.3 + curlExtra + 0.06 * noise1(elapsed * 0.9 + 3.3);
+  const curlR = 0.3 + curlExtra + 0.06 * noise1(elapsed * 0.8 + 17.9);
+  applyOffset(bones.leftIndexProximal, 0, 0, -(curlL + 0.04));
+  applyOffset(bones.leftMiddleProximal, 0, 0, -(curlL + 0.08));
+  applyOffset(bones.leftRingProximal, 0, 0, -(curlL + 0.12));
+  applyOffset(bones.leftLittleProximal, 0, 0, -(curlL + 0.16));
+  applyOffset(bones.rightIndexProximal, 0, 0, curlR + 0.04);
+  applyOffset(bones.rightMiddleProximal, 0, 0, curlR + 0.08);
+  applyOffset(bones.rightRingProximal, 0, 0, curlR + 0.12);
+  applyOffset(bones.rightLittleProximal, 0, 0, curlR + 0.16);
+  applyOffset(bones.leftHand, 0.04 * Math.sin(elapsed * 0.7), -0.16 - 0.3 * mouthWeight - 0.25 * dragWeight, 0);
+  applyOffset(bones.rightHand, 0.04 * Math.cos(elapsed * 0.6), 0.16 + 0.3 * mouthWeight + 0.25 * dragWeight, 0);
 
   if (vrmaMixer) {
     vrmaWeight += (1 - vrmaWeight) * Math.min(1, dt * 2.2);
