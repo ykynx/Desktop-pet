@@ -1467,11 +1467,13 @@ function vrmaHasEvent(event) {
 }
 
 function vrmaIsBlocked() {
-  return dragging || dragWeight > 0.2 || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || landStart >= 0;
+  // Walking, dragging, sitting and sleeping always take priority over a .vrma clip.
+  return dragging || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12;
 }
 
 function vrmaIsCalm() {
-  return !vrmaIsBlocked() && !chatOpen && danceWeight < 0.3 && waveWeight < 0.25;
+  // Idle clips only start when nothing else is happening (landing bounce and drag sway settle first).
+  return !vrmaIsBlocked() && !chatOpen && dragWeight < 0.3 && landStart < 0 && danceWeight < 0.3 && waveWeight < 0.25;
 }
 
 function startVrmaEvent(event) {

@@ -32,6 +32,7 @@ jobs:
 
       - name: Screenshot VRMA animations
         continue-on-error: true
+        timeout-minutes: 10
         shell: pwsh
         run: |
           npx electron scripts/verify-vrma.js
