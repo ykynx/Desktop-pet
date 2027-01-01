@@ -813,6 +813,7 @@ async function sendChat() {
   }
 
   if (result && result.ok) {
+    if (typeof result.text === 'string' && result.text.length && !bubble.dataset.removed) bubble.textContent = result.text;
     if (bubble.textContent === '…') bubble.textContent = '';
     if (!result.stopped && bubble.textContent) {
       detectMood(bubble.textContent);
@@ -1216,7 +1217,7 @@ function loadCharacter(url) {
 
     if (bones.hips) {
       hipsRestPosition.copy(bones.hips.position);
-      sitDrop = Math.max(0.3, hipsRestPosition.y - 0.14);
+      sitDrop = Math.max(0.12, hipsRestPosition.y - 0.61);
     }
 
     const headPosition = new THREE.Vector3();
@@ -2105,10 +2106,10 @@ function update(dt) {
   let ruaRx = 0, ruaRy = 0.30 * s, ruaRz = 1.2 + 0.05 * t;
   let rlaRx = 0, rlaRy = 0, rlaRz = 0;
 
-  let lulRx = -1.5 * s, lulRy = 0, lulRz = 0.14 * s;
-  let lllRx = 0.15 * s;
-  let rulRx = -1.5 * s, rulRy = 0, rulRz = -0.14 * s;
-  let rllRx = 0.15 * s;
+  let lulRx = -1.15 * s, lulRy = 0, lulRz = 0.12 * s;
+  let lllRx = 1.25 * s;
+  let rulRx = -1.15 * s, rulRy = 0, rulRz = -0.12 * s;
+  let rllRx = 1.25 * s;
 
   const nWeight = noise1(elapsed * 0.13 + 1.7);
   const nHead = noise1(elapsed * 0.19 + 11.3);
@@ -2148,16 +2149,16 @@ function update(dt) {
 
     const leftPump = 0.55 + 0.45 * nod;
     const rightPump = 0.55 - 0.45 * nod;
-    luaRz += leftPump * d;
-    llaRz += 0.40 * leftPump * d;
-    ruaRz += -rightPump * d;
-    rlaRz += -0.40 * rightPump * d;
+    luaRz += 0.55 * leftPump * d;
+    llaRy += -(0.5 + 0.35 * leftPump) * d;
+    ruaRz += -0.55 * rightPump * d;
+    rlaRy += (0.5 + 0.35 * rightPump) * d;
   }
 
   if (w > 0.001) {
-    ruaRz += -1.45 * w;
-    ruaRy += 0.35 * w;
-    rlaRz += (-0.45 + 0.35 * Math.sin(elapsed * 13)) * w;
+    ruaRz += -1.12 * w;
+    ruaRy += 0.3 * w;
+    rlaRz += (-1.35 + 0.35 * Math.sin(elapsed * 13)) * w;
     headRz += 0.08 * w;
   }
 

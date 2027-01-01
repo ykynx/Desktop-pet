@@ -1523,6 +1523,7 @@ ipcMain.handle('chat:send', async (event, text) => {
 
   chatBusy = true;
   chatStopRequested = false;
+  let full = '';
   const controller = new AbortController();
   chatAbort = controller;
   let idleTimer = null;
@@ -1541,7 +1542,7 @@ ipcMain.handle('chat:send', async (event, text) => {
         signal: controller.signal
       });
     } catch (error) {
-      if (chatStopRequested) return { ok: true, stopped: true };
+      if (chatStopRequested) return { ok: true, stopped: true, text: '' };
       if (controller.signal.aborted) {
         return { ok: false, error: 'The reply timed out after 30 seconds. Please try again.' };
       }
@@ -1571,7 +1572,8 @@ ipcMain.handle('chat:send', async (event, text) => {
       serverMessage = String(serverMessage || '').slice(0, 180).replace(/\s+/g, ' ').trim();
       const lowerDetail = detail.toLowerCase();
       const providerLabel = PROVIDER_LABELS[settings.provider] || 'AI';
-      const noCredit = response.status === 402 || lowerDetail.includes('quota') || lowerDetail.includes('credit') || lowerDetail.includes('billing') || lowerDetail.includes('insufficient') || lowerDetail.includes('balance') || lowerDetail.includes('exceeded');
+      const isLocalProvider = ['ollama', 'lmstudio', 'custom'].includes(settings.provider);
+      const noCredit = !isLocalProvider && (response.status === 402 || lowerDetail.includes('quota') || lowerDetail.includes('credit') || lowerDetail.includes('billing') || lowerDetail.includes('insufficient') || lowerDetail.includes('balance') || lowerDetail.includes('exceeded'));
       if (noCredit) {
         return { ok: false, error: `No credit or quota left on your ${providerLabel} account (HTTP ${response.status}). ${serverMessage}`.trim() };
       }
@@ -1579,7 +1581,10 @@ ipcMain.handle('chat:send', async (event, text) => {
         return { ok: false, error: `The API key was rejected (HTTP ${response.status}). ${serverMessage} Check the ${providerLabel} key in Settings.`.trim() };
       }
       if (response.status === 429) {
-        return { ok: false, error: `The ${providerLabel} server is busy or your quota ran out (HTTP 429). ${serverMessage}`.trim() };
+        if (isLocalProvider) {
+          return { ok: false, error: `The ${providerLabel} server is busy (HTTP 429). Wait a moment and try again. ${serverMessage}`.trim() };
+        }
+        return { ok: false, error: `The ${providerLabel} server is busy or rate limited (HTTP 429). ${serverMessage}`.trim() };
       }
       if (response.status === 404) {
         return { ok: false, error: `Not found (HTTP 404). Check the Base URL and Model name. ${serverMessage}`.trim() };
@@ -1590,7 +1595,7 @@ ipcMain.handle('chat:send', async (event, text) => {
       };
     }
 
-    let full = '';
+    full = '';
     let streamed = false;
     let holding = false;
     let decided = false;
@@ -1733,9 +1738,9 @@ ipcMain.handle('chat:send', async (event, text) => {
     chatHistory.push({ role: 'user', content: message }, { role: 'assistant', content: full });
     if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
     rememberFromTurn(message);
-    return { ok: true };
+    return { ok: true, text: full };
   } catch (error) {
-    if (chatStopRequested) return { ok: true, stopped: true };
+    if (chatStopRequested) return { ok: true, stopped: true, text: full };
     if (controller.signal.aborted) {
       return { ok: false, error: 'The reply timed out after 30 seconds. Please try again.' };
     }
