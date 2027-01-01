@@ -41,6 +41,7 @@ const appsTextEl = document.getElementById('appsText');
 const scaleSliderEl = document.getElementById('scaleSlider');
 const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
+const sitOnWindowsEl = document.getElementById('sitOnWindows');
 const perfModeEl = document.getElementById('perfMode');
 const memoryEnabledEl = document.getElementById('memoryEnabled');
 const memoryListEl = document.getElementById('memoryList');
@@ -737,6 +738,7 @@ async function openSettings() {
     scaleSliderEl.value = String(scaleValue);
     scaleValueEl.textContent = `${Math.round(scaleValue * 100)}%`;
     startWithWindowsEl.checked = Boolean(settings.startWithWindows);
+    sitOnWindowsEl.checked = settings.sitOnWindows !== false;
     perfModeEl.value = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : 'balanced';
     memoryEnabledEl.checked = settings.memoryEnabled !== false;
     proactiveEnabledEl.checked = settings.proactiveEnabled === true;
@@ -985,6 +987,7 @@ saveSettingsButton.addEventListener('click', async () => {
     appsText: appsTextEl.value,
     scale: parseFloat(scaleSliderEl.value),
     startWithWindows: startWithWindowsEl.checked,
+    sitOnWindows: sitOnWindowsEl.checked,
     perfMode: perfModeEl.value,
     memoryEnabled: memoryEnabledEl.checked,
     proactiveEnabled: proactiveEnabledEl.checked,

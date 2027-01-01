@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const memoryStore = require('./lib/memory.js');
 const vrmaStore = require('./lib/vrma.js');
+const sitMath = require('./lib/sit-math.js');
+const { WindowSitter } = require('./lib/window-sitter.js');
 
 const APP_SCHEME = 'app';
 const IDLE_SECONDS = 120;
@@ -94,6 +96,11 @@ let welcomeWindow = null;
 let tray = null;
 let dragState = null;
 let mouseIgnored = true;
+const SIT_PREWARM_DELAY = 7000;
+let sitter = null;
+let sitTarget = null;
+let sitDropSeq = 0;
+let sitErrorLogged = false;
 
 let uiScale = 1;
 let chatPanelOpen = false;
@@ -611,9 +618,197 @@ function createWelcomeWindow() {
   });
 }
 
+function getSitter() {
+  if (process.platform !== 'win32') return null;
+  if (!sitter) {
+    sitter = new WindowSitter({
+      scriptPath: path.join(__dirname, 'lib', 'win-sitter.ps1'),
+      onEvent: handleSitterEvent,
+      onExit: handleSitterExit,
+      log: (line) => writeLog(`sit: ${line}`)
+    });
+  }
+  return sitter;
+}
+
+function prewarmSitter() {
+  if (process.platform !== 'win32') return;
+  if (!loadSettings().sitOnWindows) return;
+  const instance = getSitter();
+  if (!instance || instance.isReady()) return;
+  instance.start().catch((error) => {
+    if (!sitErrorLogged) {
+      sitErrorLogged = true;
+      writeLog(`sit helper start failed: ${error && error.message ? error.message : error}`);
+    }
+  });
+}
+
+function physicalToDipRect(rect) {
+  if (!rect || !(rect.right > rect.left) || !(rect.bottom > rect.top)) return null;
+  try {
+    const dip = screen.screenToDipRect(null, {
+      x: rect.left,
+      y: rect.top,
+      width: rect.right - rect.left,
+      height: rect.bottom - rect.top
+    });
+    if (!dip || !Number.isFinite(dip.x) || !Number.isFinite(dip.y) || !(dip.width > 0) || !(dip.height > 0)) return null;
+    return { x: dip.x, y: dip.y, width: dip.width, height: dip.height };
+  } catch (error) {
+    return null;
+  }
+}
+
+function stopDropAnimation() {
+  if (dropTimer) {
+    clearInterval(dropTimer);
+    dropTimer = null;
+  }
+}
+
+function stopWalkAnimation() {
+  if (walkTimer) {
+    clearInterval(walkTimer);
+    walkTimer = null;
+  }
+}
+
+function detachSit() {
+  const hadTarget = Boolean(sitTarget);
+  sitTarget = null;
+  if (sitter) sitter.detach();
+  return hadTarget;
+}
+
+function attachSit(hwnd, targetRect) {
+  if (!mainWindow || mainWindow.isDestroyed() || !targetRect) return false;
+  const bounds = mainWindow.getBounds();
+  const size = viewSize(uiScale);
+  const nextBounds = sitMath.sitBounds(bounds, size.width, targetRect);
+  if (!nextBounds) return false;
+  stopDropAnimation();
+  stopWalkAnimation();
+  sitTarget = { hwnd, rect: targetRect };
+  mainWindow.setBounds(nextBounds);
+  const instance = getSitter();
+  if (instance) instance.attach(hwnd);
+  return true;
+}
+
+function moveSitTarget(nextRect) {
+  if (!mainWindow || mainWindow.isDestroyed() || !sitTarget || !nextRect) return;
+  const bounds = mainWindow.getBounds();
+  const size = viewSize(uiScale);
+  const nextBounds = sitMath.followBounds(bounds, size.width, nextRect, sitTarget.rect);
+  if (!nextBounds) return;
+  sitTarget.rect = nextRect;
+  stopWalkAnimation();
+  mainWindow.setBounds(nextBounds);
+}
+
+function handleSitterEvent(message) {
+  if (!message || !sitTarget || message.hwnd !== sitTarget.hwnd) return;
+  if (message.type === 'move' && message.rect) {
+    const nextRect = physicalToDipRect(message.rect);
+    if (nextRect) moveSitTarget(nextRect);
+    return;
+  }
+  if (message.type === 'minimized' || message.type === 'maximized' || message.type === 'gone' || message.type === 'hidden') {
+    detachSit();
+    dropToTaskbar();
+  }
+}
+
+function handleSitterExit() {
+  const wasSitting = Boolean(sitTarget);
+  sitTarget = null;
+  if (wasSitting) dropToTaskbar();
+}
+
+function dropToTaskbar() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  stopDropAnimation();
+  const startBounds = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(startBounds);
+  const area = display.workArea;
+  const targetY = sitMath.dropTargetY(area, startBounds.height);
+  if (startBounds.y >= targetY - 2) return;
+  const distance = targetY - startBounds.y;
+  const duration = Math.max(160, Math.min(450, Math.sqrt(distance) * 18));
+  const startTime = Date.now();
+  dropTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      clearInterval(dropTimer);
+      dropTimer = null;
+      return;
+    }
+    const progress = Math.min(1, (Date.now() - startTime) / duration);
+    const y = Math.round(startBounds.y + distance * progress * progress);
+    const bounds = mainWindow.getBounds();
+    mainWindow.setBounds({ x: bounds.x, y, width: bounds.width, height: bounds.height });
+    if (progress >= 1) {
+      clearInterval(dropTimer);
+      dropTimer = null;
+    }
+  }, 16);
+}
+
+async function handleWindowDrop() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  stopDropAnimation();
+  if (sitTarget) detachSit();
+  const seq = ++sitDropSeq;
+  try {
+    if (process.platform === 'win32' && loadSettings().sitOnWindows && mainWindow.isVisible()) {
+      const instance = getSitter();
+      if (instance && instance.isReady()) {
+        const bounds = mainWindow.getBounds();
+        const size = viewSize(uiScale);
+        const viewDip = sitMath.viewRectFromBounds(bounds, size.width);
+        const physicalView = screen.dipToScreenRect(null, {
+          x: viewDip.x,
+          y: viewDip.y,
+          width: viewDip.width,
+          height: viewDip.height
+        });
+        const display = screen.getDisplayMatching(bounds);
+        const snapPx = sitMath.snapPixelTolerance(display.scaleFactor);
+        const result = await instance.probe(
+          {
+            left: physicalView.x,
+            top: physicalView.y,
+            right: physicalView.x + physicalView.width,
+            bottom: physicalView.y + physicalView.height,
+            snapPx,
+            selfPid: process.pid
+          },
+          700
+        );
+        if (!mainWindow || mainWindow.isDestroyed() || seq !== sitDropSeq) return;
+        if (result && result.hwnd) {
+          const targetRect = physicalToDipRect(result);
+          if (targetRect && attachSit(result.hwnd, targetRect)) return;
+        }
+      } else if (instance) {
+        instance.start().catch(() => {});
+      }
+    }
+  } catch (error) {
+    writeLog(`sit probe failed: ${error && error.message ? error.message : error}`);
+  }
+  if (seq !== sitDropSeq) return;
+  dropToTaskbar();
+}
+
 function startDrag() {
   stopDrag();
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  sitDropSeq++;
+  stopDropAnimation();
+  stopWalkAnimation();
+  if (sitTarget) detachSit();
+  if (process.platform === 'win32' && loadSettings().sitOnWindows) prewarmSitter();
 
   const startCursor = screen.getCursorScreenPoint();
   const [startX, startY] = mainWindow.getPosition();
@@ -683,6 +878,7 @@ function loadSettings() {
     clipVolume: Number.isFinite(stored.clipVolume) ? Math.min(1, Math.max(0, stored.clipVolume)) : 0.9,
     clipMuted: stored.clipMuted === true,
     talkLess: stored.talkLess === true,
+    sitOnWindows: stored.sitOnWindows !== false,
     perfMode: normalizePerfMode(stored.perfMode),
     memoryEnabled: stored.memoryEnabled !== false,
     proactiveEnabled: stored.proactiveEnabled === true,
@@ -778,6 +974,14 @@ function applyWindowScale(scale) {
   const size = viewSize(uiScale);
   const width = size.width + (chatPanelOpen ? PANEL_WIDTH : 0);
   const height = size.height;
+  if (sitTarget) {
+    const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect);
+    if (next) {
+      mainWindow.setBounds(next);
+      send('scale-changed', uiScale);
+      return;
+    }
+  }
   const display = screen.getDisplayMatching(bounds);
   const area = display.workArea;
 
@@ -1278,6 +1482,7 @@ ipcMain.handle('settings:save', (event, payload) => {
   const clipVolume = payload && Number.isFinite(payload.clipVolume) ? Math.min(1, Math.max(0, payload.clipVolume)) : current.clipVolume;
   const clipMuted = payload && typeof payload.clipMuted === 'boolean' ? payload.clipMuted : current.clipMuted;
   const talkLess = payload && typeof payload.talkLess === 'boolean' ? payload.talkLess : current.talkLess;
+  const sitOnWindows = payload && typeof payload.sitOnWindows === 'boolean' ? payload.sitOnWindows : current.sitOnWindows;
   const perfMode = payload && payload.perfMode !== undefined ? normalizePerfMode(payload.perfMode) : current.perfMode;
   const memoryEnabled = payload && typeof payload.memoryEnabled === 'boolean' ? payload.memoryEnabled : current.memoryEnabled;
   const proactiveEnabled = payload && typeof payload.proactiveEnabled === 'boolean' ? payload.proactiveEnabled : current.proactiveEnabled;
@@ -1308,6 +1513,7 @@ ipcMain.handle('settings:save', (event, payload) => {
       clipVolume,
       clipMuted,
       talkLess,
+      sitOnWindows,
       perfMode,
       memoryEnabled,
       proactiveEnabled,
@@ -1320,6 +1526,14 @@ ipcMain.handle('settings:save', (event, payload) => {
     }
     applyLoginItem(startWithWindows);
     if (scale !== uiScale) applyWindowScale(scale);
+    if (!sitOnWindows) {
+      if (sitTarget) {
+        detachSit();
+        dropToTaskbar();
+      }
+    } else if (process.platform === 'win32') {
+      setTimeout(prewarmSitter, 400);
+    }
     if (perfMode !== current.perfMode && mainWindow && !mainWindow.isDestroyed()) {
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1796,8 +2010,9 @@ ipcMain.on('alive:walk', (_event, payload) => {
   const startBounds = mainWindow.getBounds();
   const display = screen.getDisplayMatching(startBounds);
   const area = display.workArea;
-  const minX = area.x;
-  const maxX = area.x + area.width - startBounds.width;
+  const sitRange = sitTarget ? sitMath.walkRange(startBounds, viewSize(uiScale).width, sitTarget.rect) : null;
+  const minX = sitRange ? sitRange.minX : area.x;
+  const maxX = sitRange ? sitRange.maxX : area.x + area.width - startBounds.width;
   const targetX = Math.max(minX, Math.min(maxX, Math.round(startBounds.x + dx)));
   if (targetX === startBounds.x) {
     send('alive:walk-done');
@@ -1825,34 +2040,7 @@ ipcMain.on('alive:walk', (_event, payload) => {
 let dropTimer = null;
 
 ipcMain.on('window:drop', () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (dropTimer) {
-    clearInterval(dropTimer);
-    dropTimer = null;
-  }
-  const startBounds = mainWindow.getBounds();
-  const display = screen.getDisplayMatching(startBounds);
-  const area = display.workArea;
-  const targetY = area.y + area.height - startBounds.height;
-  if (startBounds.y >= targetY - 2) return;
-  const distance = targetY - startBounds.y;
-  const duration = Math.max(160, Math.min(450, Math.sqrt(distance) * 18));
-  const startTime = Date.now();
-  dropTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      clearInterval(dropTimer);
-      dropTimer = null;
-      return;
-    }
-    const progress = Math.min(1, (Date.now() - startTime) / duration);
-    const y = Math.round(startBounds.y + distance * progress * progress);
-    const bounds = mainWindow.getBounds();
-    mainWindow.setBounds({ x: bounds.x, y, width: bounds.width, height: bounds.height });
-    if (progress >= 1) {
-      clearInterval(dropTimer);
-      dropTimer = null;
-    }
-  }, 16);
+  handleWindowDrop();
 });
 
 ipcMain.handle('animations:list', () => {
@@ -2021,6 +2209,13 @@ ipcMain.on('chat:window', (_event, open) => {
   const size = viewSize(uiScale);
   const width = size.width + (chatPanelOpen ? PANEL_WIDTH : 0);
   const height = size.height;
+  if (sitTarget) {
+    const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect);
+    if (next) {
+      mainWindow.setBounds(next);
+      return;
+    }
+  }
   const display = screen.getDisplayMatching(bounds);
   const area = display.workArea;
 
@@ -2070,7 +2265,20 @@ if (!gotLock) {
     setTimeout(startFullscreenWatch, 22000);
     setTimeout(startCursorWatch, 3000);
     setTimeout(startDailyWatch, 8000);
+    setTimeout(prewarmSitter, SIT_PREWARM_DELAY);
     setTimeout(() => checkForUpdates(false), 12000);
+    screen.on('display-metrics-changed', () => {
+      if (sitTarget) {
+        detachSit();
+        dropToTaskbar();
+      }
+    });
+    screen.on('display-removed', () => {
+      if (sitTarget) {
+        detachSit();
+        dropToTaskbar();
+      }
+    });
 
     if (!startupSettings.welcomed) {
       createWelcomeWindow();
@@ -2096,6 +2304,8 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     stopDrag();
+    sitTarget = null;
+    if (sitter) sitter.stop();
     for (const handle of activeTimers) clearTimeout(handle);
     activeTimers.clear();
     if (fullscreenTimer) clearInterval(fullscreenTimer);

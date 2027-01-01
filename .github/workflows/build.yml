@@ -30,6 +30,7 @@ jobs:
           node scripts/test-memory.mjs
           node scripts/test-vrma.mjs
           node scripts/test-zones.mjs
+          node scripts/test-sit-math.mjs
 
       - name: Screenshot VRMA animations
         continue-on-error: true
@@ -59,6 +60,21 @@ jobs:
         with:
           name: zones-test-report
           path: zones-test-report.txt
+          if-no-files-found: ignore
+
+      - name: Window sitter helper test
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          npx electron scripts/test-window-sitter.js
+
+      - name: Upload window sitter report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-sitter-report
+          path: window-sitter-report.txt
           if-no-files-found: ignore
 
       - name: Set version from run number

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const commonFiles = ['main.js', 'preload.js', 'scripts/copy-vendor.js', 'scripts/verify-vrma.js', 'scripts/zones-preload.js', 'scripts/test-zones-ui.js', 'lib/memory.js', 'lib/vrma.js'];
-const moduleFiles = ['renderer.js', 'lib/zones.js', 'scripts/vrma-verify.js', 'scripts/test-memory.mjs', 'scripts/test-vrma.mjs', 'scripts/test-zones.mjs'];
+const commonFiles = ['main.js', 'preload.js', 'scripts/copy-vendor.js', 'scripts/verify-vrma.js', 'scripts/zones-preload.js', 'scripts/test-zones-ui.js', 'scripts/test-window-sitter.js', 'lib/memory.js', 'lib/vrma.js', 'lib/sit-math.js', 'lib/window-sitter.js'];
+const moduleFiles = ['renderer.js', 'lib/zones.js', 'scripts/vrma-verify.js', 'scripts/test-memory.mjs', 'scripts/test-vrma.mjs', 'scripts/test-zones.mjs', 'scripts/test-sit-math.mjs'];
 let failed = false;
 
 for (const file of commonFiles) {
