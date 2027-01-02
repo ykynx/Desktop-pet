@@ -206,6 +206,91 @@ async function run() {
     check('character loads without an error overlay', initial.loaded === true && messageHidden === true, `loaded=${initial.loaded}`);
     await shot(win, 'app-idle', (stats) => stats.colors > 20);
 
+    // 1b. Poses: floor sit, window-edge sit and sleep stay whole inside the window
+    const exec = (code) => win.webContents.executeJavaScript(code);
+    const standingState = await api();
+    const posePoints = (state) =>
+      ['head', 'hips', 'leftHand', 'rightHand', 'leftKnee', 'rightKnee', 'leftFoot', 'rightFoot']
+        .map((key) => state.points[key])
+        .filter(Boolean);
+    const insideWindow = (state) => {
+      const r = state.rect;
+      const pts = posePoints(state);
+      if (pts.length < 6) return false;
+      return pts.every((pt) => pt.x >= r.left && pt.x <= r.left + r.width && pt.y >= r.top && pt.y <= r.top + r.height);
+    };
+    const waitWeights = async (condition, timeoutMs, label) => {
+      await waitFor(() => exec(`(() => { const s = window.__companionTestApi(); return ${condition}; })()`), timeoutMs, label);
+      return api();
+    };
+
+    await exec('window.__companionTestControl.forceFloorSit(6); true');
+    const floorSit = await waitWeights('s.floorSitWeight > 0.85 && s.windowSitWeight < 0.05 && s.sleepWeight < 0.05', 4000, 'floor sit pose');
+    const floorRect = floorSit.rect;
+    const floorKneeOffset = floorSit.points.leftKnee ? floorSit.points.leftKnee.x - floorSit.points.hips.x : 0;
+    const floorKneeOffsetRight = floorSit.points.rightKnee ? floorSit.points.rightKnee.x - floorSit.points.hips.x : 0;
+    check(
+      'floor sit sits on the ground with legs folded to one side',
+      floorSit.floorSitWeight > 0.85 &&
+        insideWindow(floorSit) &&
+        floorSit.points.hips.y > floorRect.top + floorRect.height * 0.8 &&
+        floorSit.points.head.y < floorSit.points.hips.y - floorRect.height * 0.2 &&
+        floorKneeOffset > floorRect.width * 0.1 &&
+        floorKneeOffsetRight > floorRect.width * 0.1,
+      `hipsY=${Math.round(floorSit.points.hips.y)} kneeDx=${Math.round(floorKneeOffset)}/${Math.round(floorKneeOffsetRight)}`
+    );
+    await shot(win, 'app-sit');
+    await exec('window.__companionTestControl.forceFloorSit(0); true');
+    await waitWeights('s.floorSitWeight < 0.08', 4000, 'floor sit settle');
+
+    await exec('window.__companionTestControl.setWindowSit({ sitting: true, edgeFraction: 0.36 }); true');
+    const edgeSit = await waitWeights('s.windowSitWeight > 0.85', 4000, 'window sit pose');
+    const edgeRect = edgeSit.rect;
+    const edgeLineY = edgeRect.top + (1 - edgeSit.windowSitEdgeFraction) * edgeRect.height;
+    const edgeFeetInside =
+      Boolean(edgeSit.points.leftFoot) &&
+      Boolean(edgeSit.points.rightFoot) &&
+      edgeSit.points.leftFoot.y > edgeSit.points.hips.y + edgeRect.height * 0.2 &&
+      edgeSit.points.rightFoot.y > edgeSit.points.hips.y + edgeRect.height * 0.2 &&
+      edgeSit.points.leftFoot.y <= edgeRect.top + edgeRect.height - 2 &&
+      edgeSit.points.rightFoot.y <= edgeRect.top + edgeRect.height - 2;
+    check(
+      'window sit rests on the edge with legs dangling inside the window',
+      edgeSit.windowSitWeight > 0.85 &&
+        insideWindow(edgeSit) &&
+        Math.abs(edgeSit.points.hips.y - edgeLineY) < edgeRect.height * 0.06 &&
+        edgeFeetInside &&
+        edgeSit.points.head.y < edgeSit.points.hips.y - edgeRect.height * 0.2,
+      `hipsY=${Math.round(edgeSit.points.hips.y)} edgeY=${Math.round(edgeLineY)} footY=${edgeSit.points.leftFoot ? Math.round(edgeSit.points.leftFoot.y) : 'none'}`
+    );
+    await shot(win, 'app-window-sit');
+    await exec('window.__companionTestControl.setWindowSit({ sitting: false, edgeFraction: 0.36 }); true');
+    await waitWeights('s.windowSitWeight < 0.08', 4000, 'window sit settle');
+
+    await exec('window.__companionTestControl.forceSleep(6); true');
+    const sleepState = await waitWeights('s.sleepWeight > 0.85 && s.zzzVisible === true', 5000, 'sleep pose');
+    const sleepRect = sleepState.rect;
+    const zzzBox = await exec(
+      '(() => { const el = document.getElementById("zzz"); if (!el) return null; const r = el.getBoundingClientRect(); return { hidden: el.classList.contains("hidden"), left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: window.innerWidth, height: window.innerHeight }; })()'
+    );
+    const zzzInside = Boolean(zzzBox) && !zzzBox.hidden && zzzBox.left >= 0 && zzzBox.top >= 0 && zzzBox.right <= zzzBox.width && zzzBox.bottom <= zzzBox.height;
+    const tiltDelta = Math.abs(sleepState.headRoll - standingState.headRoll);
+    const sleepKneeOffset = sleepState.points.leftKnee ? Math.abs(sleepState.points.leftKnee.x - sleepState.points.hips.x) : 999;
+    check(
+      'sleep has a tilted head, relaxed body, Zzz and stays inside the window',
+      sleepState.sleepWeight > 0.85 &&
+        sleepState.zzzVisible === true &&
+        zzzInside &&
+        insideWindow(sleepState) &&
+        sleepState.points.hips.y > sleepRect.top + sleepRect.height * 0.8 &&
+        tiltDelta > 0.2 &&
+        sleepKneeOffset < sleepRect.width * 0.14,
+      `tilt=${tiltDelta.toFixed(2)} zzz=${zzzInside} kneeDx=${Math.round(sleepKneeOffset)}`
+    );
+    await shot(win, 'app-sleep');
+    await exec('window.__companionTestControl.wake(); window.__companionTestControl.forceSleep(0); true');
+    await waitWeights('s.sleepWeight < 0.08 && s.floorSitWeight < 0.08 && s.windowSitWeight < 0.08', 5000, 'wake up');
+
     // 2. Chat panel via a single click on her
     const body = await bodyPoint();
     await clickAt(body.x, body.y);
@@ -365,4 +450,4 @@ app.whenReady().then(async () => {
 setTimeout(() => {
   console.error('Screenshot verification watchdog timed out');
   app.exit(1);
-}, 180000);
+}, 220000);

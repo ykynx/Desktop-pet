@@ -276,6 +276,11 @@ function sendSharedState(win) {
   wc.send('fullscreen', fullscreenActive);
   wc.send('scale-changed', uiScale);
   wc.send('multi-window', { enabled: Boolean(secondWindow && !secondWindow.isDestroyed()) });
+  if (win === mainWindow) wc.send('window-sit', windowSitPayload());
+}
+
+function windowSitPayload() {
+  return { sitting: Boolean(sitTarget), edgeFraction: sitMath.SIT_EDGE_OVERLAP_RATIO };
 }
 
 function claimSpeaker(win) {
@@ -887,6 +892,7 @@ function detachSit() {
   const hadTarget = Boolean(sitTarget);
   sitTarget = null;
   if (sitter) sitter.detach();
+  if (hadTarget) send('window-sit', windowSitPayload());
   return hadTarget;
 }
 
@@ -894,7 +900,8 @@ function attachSit(hwnd, targetRect) {
   if (!mainWindow || mainWindow.isDestroyed() || !targetRect) return false;
   const bounds = mainWindow.getBounds();
   const size = viewSize(uiScale);
-  const nextBounds = sitMath.sitBounds(bounds, size.width, targetRect);
+  const overlap = sitMath.edgeOverlap(bounds.height);
+  const nextBounds = sitMath.sitBounds(bounds, size.width, targetRect, undefined, overlap);
   if (!nextBounds) return false;
   stopDropAnimation();
   stopWalkAnimation();
@@ -902,6 +909,7 @@ function attachSit(hwnd, targetRect) {
   mainWindow.setBounds(nextBounds);
   const instance = getSitter();
   if (instance) instance.attach(hwnd);
+  send('window-sit', windowSitPayload());
   return true;
 }
 
@@ -909,7 +917,8 @@ function moveSitTarget(nextRect) {
   if (!mainWindow || mainWindow.isDestroyed() || !sitTarget || !nextRect) return;
   const bounds = mainWindow.getBounds();
   const size = viewSize(uiScale);
-  const nextBounds = sitMath.followBounds(bounds, size.width, nextRect, sitTarget.rect);
+  const overlap = sitMath.edgeOverlap(bounds.height);
+  const nextBounds = sitMath.followBounds(bounds, size.width, nextRect, sitTarget.rect, undefined, overlap);
   if (!nextBounds) return;
   sitTarget.rect = nextRect;
   stopWalkAnimation();
@@ -932,7 +941,10 @@ function handleSitterEvent(message) {
 function handleSitterExit() {
   const wasSitting = Boolean(sitTarget);
   sitTarget = null;
-  if (wasSitting) dropToTaskbar();
+  if (wasSitting) {
+    send('window-sit', windowSitPayload());
+    dropToTaskbar();
+  }
 }
 
 function dropToTaskbar() {
@@ -1393,7 +1405,8 @@ function applyWindowScale(scale) {
   const height = size.height;
   resizeSecondWindow(size);
   if (sitTarget) {
-    const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect);
+    const overlap = sitMath.edgeOverlap(height);
+    const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect, undefined, overlap);
     if (next) {
       mainWindow.setBounds(next);
       broadcast('scale-changed', uiScale);
@@ -2794,7 +2807,8 @@ ipcMain.on('chat:window', (_event, open) => {
   const width = size.width + (chatPanelOpen ? PANEL_WIDTH : 0);
   const height = size.height;
   if (sitTarget) {
-    const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect);
+    const overlap = sitMath.edgeOverlap(height);
+    const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect, undefined, overlap);
     if (next) {
       mainWindow.setBounds(next);
       return;

@@ -57,4 +57,14 @@ assert(tiny.minX === 1000 && tiny.maxX === 1000, 'walk range is safe on a tiny w
 assert(sit.dropTargetY({ x: 0, y: 0, width: 1920, height: 1040 }, 640) === 400, 'taskbar drop target');
 assert(sit.dropTargetY({ x: 0, y: -200, width: 1920, height: 1040 }, 640) === 200, 'taskbar drop target on a display above');
 
+// Dangling legs: the window hangs below the target edge so feet stay inside the window.
+assert(sit.SIT_EDGE_OVERLAP_RATIO > 0.2 && sit.SIT_EDGE_OVERLAP_RATIO < 0.5, 'edge overlap ratio leaves room for dangling legs');
+assert(sit.edgeOverlap(640) === 230, 'edge overlap scales with the window height');
+assert(sit.edgeOverlap(0) === 0, 'edge overlap is safe for an empty height');
+const overlap = sit.edgeOverlap(640);
+const ledge = sit.sitBounds(plain, 420, target, undefined, overlap);
+assert(same(ledge, { x: 1000, y: -210, width: 420, height: 640 }), 'sit on window hangs below the edge for dangling legs');
+const ledgeFollow = sit.followBounds(plain, 420, moved, target, undefined, overlap);
+assert(same(ledgeFollow, { x: 1200, y: -150, width: 420, height: 640 }), 'following a moved window keeps the dangling leg overlap');
+
 console.log('sit math tests passed');

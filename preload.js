@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('companion', {
   setSecondCharacter: (payload) => ipcRenderer.invoke('characters:second', payload),
   onCharacterUrl: (callback) => ipcRenderer.on('load-character', (_event, url) => callback(url)),
   onMultiWindow: (callback) => ipcRenderer.on('multi-window', (_event, payload) => callback(payload)),
+  onWindowSit: (callback) => ipcRenderer.on('window-sit', (_event, payload) => callback(payload)),
   claimSpeaker: () => ipcRenderer.sendSync('speak:claim'),
   releaseSpeaker: () => ipcRenderer.send('speak:release'),
   onStopSpeaking: (callback) => ipcRenderer.on('speak:stop', () => callback()),

@@ -63,6 +63,7 @@ const clipMutedEl = document.getElementById('clipMuted');
 const talkLessEl = document.getElementById('talkLess');
 const subtitleEl = document.getElementById('subtitle');
 const subtitleTextEl = document.getElementById('subtitleText');
+const zzzEl = document.getElementById('zzz');
 const voiceSelectEl = document.getElementById('voiceSelect');
 const voicePitchEl = document.getElementById('voicePitch');
 const voicePitchValueEl = document.getElementById('voicePitchValue');
@@ -195,8 +196,9 @@ const smoothPointer = new THREE.Vector2(0, 0);
 let vrm = null;
 let xzSign = 1;
 const bones = {};
+const extraBones = { leftFoot: null, rightFoot: null };
 let hipsRestPosition = new THREE.Vector3();
-let sitDrop = 0.68;
+let floorHipY = 0.15;
 let headWorldY = 1.4;
 
 const reactions = { sleep: true, dance: true, tired: true, wave: true };
@@ -248,6 +250,11 @@ let pendingWalk = null;
 let sitUntil = 0;
 let landStart = -1;
 let sitAliveWeight = 0;
+let windowSitActive = false;
+let windowSitWeight = 0;
+let windowSitEdgeFraction = 0.36;
+let edgeWorldY = 0.5;
+let zzzShown = false;
 let vrmaMixer = null;
 let vrmaEntries = [];
 let vrmaCurrent = null;
@@ -559,6 +566,25 @@ function applyScale(scale) {
   renderer.setSize(BASE_WIDTH * value, BASE_HEIGHT * value, false);
 }
 
+const screenFractionPoint = new THREE.Vector3();
+
+function modelScaleY() {
+  const scale = vrm && vrm.scene && vrm.scene.scale ? vrm.scene.scale.y : 1;
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+function worldYAtScreenFraction(fracFromBottom) {
+  const ndcY = fracFromBottom * 2 - 1;
+  screenFractionPoint.set(0, ndcY, 0.5).unproject(camera);
+  const ox = camera.position.x;
+  const oy = camera.position.y;
+  const oz = camera.position.z;
+  const dz = screenFractionPoint.z - oz;
+  if (Math.abs(dz) < 1e-6) return 0;
+  const t = -oz / dz;
+  return oy + (screenFractionPoint.y - oy) * t;
+}
+
 function frameCamera(topY) {
   const aspect = ASPECT;
   camera.aspect = aspect;
@@ -570,6 +596,8 @@ function frameCamera(topY) {
   camera.position.set(0, halfHeight, distance);
   camera.lookAt(0, halfHeight * 0.98, 0);
   camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  edgeWorldY = worldYAtScreenFraction(windowSitEdgeFraction);
 }
 
 function setRtl(lang) {
@@ -1342,6 +1370,14 @@ function loadCharacter(url) {
     shyWeight = 0;
     startleUntil = 0;
     startleWeight = 0;
+    sitAliveWeight = 0;
+    windowSitWeight = 0;
+    extraBones.leftFoot = null;
+    extraBones.rightFoot = null;
+    if (zzzEl) {
+      zzzEl.classList.add('hidden');
+      zzzShown = false;
+    }
   }
 
   messageEl.style.display = 'block';
@@ -1426,12 +1462,14 @@ function loadCharacter(url) {
     bones.rightMiddleProximal = humanoid.getNormalizedBoneNode('rightMiddleProximal');
     bones.rightRingProximal = humanoid.getNormalizedBoneNode('rightRingProximal');
     bones.rightLittleProximal = humanoid.getNormalizedBoneNode('rightLittleProximal');
+    extraBones.leftFoot = humanoid.getNormalizedBoneNode('leftFoot');
+    extraBones.rightFoot = humanoid.getNormalizedBoneNode('rightFoot');
 
     Object.values(bones).forEach(captureRest);
 
     if (bones.hips) {
       hipsRestPosition.copy(bones.hips.position);
-      sitDrop = Math.max(0.12, hipsRestPosition.y - 0.61);
+      floorHipY = Math.min(0.24, Math.max(0.11, hipsRestPosition.y * 0.19));
     }
 
     const headPosition = new THREE.Vector3();
@@ -1651,7 +1689,7 @@ function vrmaHasEvent(event) {
 
 function vrmaIsBlocked() {
   // Walking, dragging, sitting, sleeping, mouse play, alarms and touch reactions always take priority over a .vrma clip.
-  return dragging || mousePlayActive || alarmRinging || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
+  return dragging || mousePlayActive || alarmRinging || elapsed < walkingUntil || Boolean(pendingWalk) || windowSitWeight > 0.12 || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
 }
 
 function vrmaIsCalm() {
@@ -1835,6 +1873,48 @@ function projectHandToNdc(bone) {
   }
 }
 
+const touchPoint = new THREE.Vector3();
+
+function computeTouchShape() {
+  if (!vrm) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const include = (p) => {
+    if (!p) return;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  };
+  const bodyBones = [bones.head, bones.neck, bones.chest, bones.hips, bones.leftHand, bones.rightHand, bones.leftLowerLeg, bones.rightLowerLeg, extraBones.leftFoot, extraBones.rightFoot];
+  for (const bone of bodyBones) include(projectHandToNdc(bone));
+  const headNdc = projectHandToNdc(bones.head);
+  if (bones.head) {
+    try {
+      bones.head.getWorldPosition(touchPoint);
+      touchPoint.y += Math.max(0.08, headWorldY * 0.14);
+      touchPoint.project(camera);
+      if (Number.isFinite(touchPoint.x) && Number.isFinite(touchPoint.y) && touchPoint.z < 1) {
+        include({ x: touchPoint.x, y: touchPoint.y });
+      }
+    } catch (error) {
+      // Keep the bone bounds.
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return {
+    ellipse: {
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+      rx: Math.max(0.2, (maxX - minX) / 2 + 0.06),
+      ry: Math.max(0.22, (maxY - minY) / 2 + 0.05)
+    },
+    headY: headNdc ? headNdc.y - 0.12 : 0.45
+  };
+}
+
 function updateHover() {
   if (dragging) return;
   if (!vrm) {
@@ -1849,6 +1929,11 @@ function updateHover() {
   const rightHand = projectHandToNdc(bones.rightHand);
   if (rightHand) hands.push({ id: 'right', x: rightHand.x, y: rightHand.y });
   const query = { x: pointerNdc.x, y: pointerNdc.y, width: rect.width, height: rect.height, hands };
+  const shape = computeTouchShape();
+  if (shape) {
+    query.ellipse = shape.ellipse;
+    query.headY = shape.headY;
+  }
   const zone = resolveTouchZone(query);
   overZone = zone;
   overBody = zone !== '';
@@ -2577,6 +2662,26 @@ if (api && api.onMultiWindow) {
   });
 }
 
+function handleWindowSit(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (Number.isFinite(payload.edgeFraction) && payload.edgeFraction > 0.1 && payload.edgeFraction < 0.6) {
+    windowSitEdgeFraction = payload.edgeFraction;
+    edgeWorldY = worldYAtScreenFraction(windowSitEdgeFraction);
+  }
+  const sitting = Boolean(payload.sitting) && !secondaryMode;
+  if (sitting !== windowSitActive) {
+    windowSitActive = sitting;
+    if (sitting) {
+      pendingWalk = null;
+      sitUntil = 0;
+    }
+  }
+}
+
+if (api && api.onWindowSit) {
+  api.onWindowSit(handleWindowSit);
+}
+
 if (api && api.onCharacterUrl) {
   api.onCharacterUrl((url) => {
     if (typeof url === 'string' && url) loadCharacter(url);
@@ -2882,7 +2987,7 @@ function update(dt) {
   mouseWalkWeight += ((mouseWalking ? 1 : 0) - mouseWalkWeight) * Math.min(1, dt * (mouseWalking ? 10 : 6));
   if (!mousePlayActive && !secondaryMode && mousePlayEnabled && elapsed >= nextMousePlayAt) {
     nextMousePlayAt = elapsed + 75 + Math.random() * 120;
-    const calmForPlay = !dragging && !menuOpen && !chatOpen && !alarmRinging && sleepWeight < 0.2 && danceWeight < 0.2 && waveWeight < 0.2 && sitAliveWeight < 0.2 && !currentClip;
+    const calmForPlay = !dragging && !menuOpen && !chatOpen && !alarmRinging && !windowSitActive && sleepWeight < 0.2 && danceWeight < 0.2 && waveWeight < 0.2 && sitAliveWeight < 0.2 && !currentClip;
     if (calmForPlay && vrm && api && api.mousePlay) requestMousePlay(false);
   }
 
@@ -2890,7 +2995,7 @@ function update(dt) {
   const mouthTarget = Math.max(ttsSpeaking ? 1 : 0, clipMouthLevel);
   mouthWeight += (mouthTarget - mouthWeight) * Math.min(1, dt * 14);
 
-  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && !mousePlayActive && !alarmRinging && elapsed >= walkingUntil && !pendingWalk;
+  const calmAlive = sleepWeight < 0.3 && windowSitWeight < 0.2 && sitAliveWeight < 0.2 && !windowSitActive && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && !mousePlayActive && !alarmRinging && elapsed >= walkingUntil && !pendingWalk;
   if (elapsed >= nextAliveAt && calmAlive) {
     if (Math.random() < 0.55) {
       const dir = Math.random() < 0.5 ? -1 : 1;
@@ -2905,6 +3010,7 @@ function update(dt) {
       nextAliveAt = sitUntil + 20 + Math.random() * 25;
     }
   }
+  if (windowSitActive) pendingWalk = null;
   if (pendingWalk && elapsed >= pendingWalk.at) {
     const walk = pendingWalk;
     pendingWalk = null;
@@ -2917,8 +3023,10 @@ function update(dt) {
   turnWeight += ((turning ? 1 : 0) - turnWeight) * Math.min(1, dt * (turning ? 9 : 5));
   walkWeight += ((walkActive ? 1 : 0) - walkWeight) * Math.min(1, dt * (walkActive ? 7 : 6));
   dragWeight += ((dragging ? 1 : 0) - dragWeight) * Math.min(1, dt * 10);
-  const sitAliveTarget = !walkActive && elapsed < sitUntil && dragWeight < 0.3 ? 1 : 0;
+  const sitAliveTarget = !walkActive && !windowSitActive && windowSitWeight < 0.2 && sleepWeight < 0.3 && elapsed < sitUntil && dragWeight < 0.3 ? 1 : 0;
   sitAliveWeight += (sitAliveTarget - sitAliveWeight) * Math.min(1, dt * 2.2);
+  const windowSitTarget = windowSitActive && !dragging && !walkActive ? 1 : 0;
+  windowSitWeight += (windowSitTarget - windowSitWeight) * Math.min(1, dt * 3.2);
 
   const spontaneousGap = talkLess ? 420 : 200;
   if (voiceClips.length && !currentClip && !chatOpen && !dragging && sleepWeight < 0.2 && danceWeight < 0.2 && elapsed - lastSpontaneousAt > spontaneousGap + Math.random() * 120) {
@@ -2930,7 +3038,13 @@ function update(dt) {
     }
   }
 
-  const s = Math.max(sleepWeight, sitAliveWeight);
+  const edgeSit = windowSitWeight;
+  const groundSleep = sleepWeight * (1 - edgeSit);
+  const floorRaw = sitAliveWeight + groundSleep;
+  const floorLevel = Math.min(1, floorRaw);
+  const floorShare = floorRaw > 0.001 ? sitAliveWeight / Math.max(1, floorRaw) : 0;
+  const sleepShare = floorRaw > 0.001 ? groundSleep / Math.max(1, floorRaw) : 0;
+  const s = Math.max(sleepWeight, sitAliveWeight, edgeSit);
   const t = tiredWeight;
   const d = danceWeight;
   const w = waveWeight;
@@ -2943,36 +3057,73 @@ function update(dt) {
   const sway = Math.sin((elapsed / 9.0) * Math.PI * 2);
   const lf = 1 - s * 0.85;
 
-  let hipsRx = -0.15 * s;
+  let hipsRx = 0.02 * floorShare + 0.02 * edgeSit + 0.08 * sleepShare;
   let hipsRy = 0;
-  let hipsRz = sway * 0.035;
-  let hipsDrop = -sitDrop * s;
+  let hipsRz = sway * 0.035 * (1 - s * 0.8);
+  let hipsDrop = (floorHipY - hipsRestPosition.y) * floorLevel + (edgeWorldY / modelScaleY() - hipsRestPosition.y) * edgeSit;
 
-  let spineRx = breath * 0.022 * (1 - s * 0.3) + 0.05 * t;
-  let spineRy = -sway * 0.012;
-  let spineRz = 0;
+  let spineRx = breath * 0.022 * (1 - s * 0.3) + 0.05 * t + 0.05 * floorShare + 0.03 * edgeSit + 0.24 * sleepShare;
+  let spineRy = -sway * 0.012 * (1 - s * 0.8);
+  let spineRz = 0.05 * sleepShare;
 
-  let chestRx = breath * 0.032 * (1 - s * 0.3) + 0.10 * s + 0.06 * t;
+  let chestRx = breath * 0.032 * (1 - s * 0.3) + 0.06 * t + 0.03 * floorShare + 0.03 * edgeSit + 0.22 * sleepShare;
   let chestRy = 0;
-  let chestRz = 0;
+  let chestRz = 0.05 * sleepShare;
 
-  let neckRx = -sp.y * 0.16 * lf + 0.16 * s + 0.07 * t;
-  let neckRy = sp.x * 0.22 * lf;
-  let neckRz = 0;
+  let neckRx = -sp.y * 0.16 * lf + 0.07 * t + 0.05 * floorShare + 0.04 * edgeSit + 0.08 * sleepWeight;
+  let neckRy = sp.x * 0.22 * lf + 0.10 * sleepWeight;
+  let neckRz = 0.12 * sleepWeight;
 
-  let headRx = -sp.y * 0.24 * lf + 0.30 * s + 0.13 * t;
-  let headRy = sp.x * 0.38 * lf;
-  let headRz = 0.08 * s;
+  let headRx = -sp.y * 0.24 * lf + 0.13 * t + 0.04 * floorShare + 0.03 * edgeSit + 0.18 * sleepWeight;
+  let headRy = sp.x * 0.38 * lf + 0.16 * sleepWeight;
+  let headRz = 0.38 * sleepWeight;
 
-  let luaRx = 0, luaRy = -0.30 * s, luaRz = -1.2 - 0.05 * t;
+  let luaRx = 0, luaRy = 0, luaRz = -1.2 - 0.05 * t;
   let llaRx = 0, llaRy = 0, llaRz = 0;
-  let ruaRx = 0, ruaRy = 0.30 * s, ruaRz = 1.2 + 0.05 * t;
+  let ruaRx = 0, ruaRy = 0, ruaRz = 1.2 + 0.05 * t;
   let rlaRx = 0, rlaRy = 0, rlaRz = 0;
 
-  let lulRx = -1.15 * s, lulRy = 0, lulRz = 0.12 * s;
-  let lllRx = 1.25 * s;
-  let rulRx = -1.15 * s, rulRy = 0, rulRz = -0.12 * s;
-  let rllRx = 1.25 * s;
+  let lulRx = 0, lulRy = 0, lulRz = 0;
+  let lllRx = 0;
+  let rulRx = 0, rulRy = 0, rulRz = 0;
+  let rllRx = 0;
+
+  if (floorShare > 0.001) {
+    const f = floorShare;
+    // Sitting on the ground with both legs folded to her left side.
+    lulRx += -1.50 * f; lulRz += 0.85 * f;
+    lllRx += 2.85 * f;
+    rulRx += -1.48 * f; rulRz += 0.72 * f;
+    rllRx += 2.80 * f;
+    // Right arm propped on the ground, left hand resting on her lap.
+    ruaRz += 0.12 * f; rlaRy += 0.18 * f;
+    luaRx += -0.18 * f; luaRy += -0.15 * f; llaRy += -0.78 * f; llaRx += -0.12 * f;
+  }
+
+  if (edgeSit > 0.001) {
+    const e = edgeSit;
+    // Sitting on a window edge with both legs dangling down.
+    lulRx += -1.45 * e; lulRz += 0.10 * e;
+    lllRx += 1.46 * e;
+    rulRx += -1.45 * e; rulRz += -0.10 * e;
+    rllRx += 1.46 * e;
+    const dangle = Math.sin(elapsed * 1.6) * 0.05 * e;
+    lllRx += dangle;
+    rllRx -= dangle;
+    luaRx += -0.20 * e; luaRy += -0.22 * e; llaRy += -0.85 * e; llaRx += -0.10 * e;
+    ruaRx += -0.20 * e; ruaRy += 0.22 * e; rlaRy += 0.85 * e; rlaRx += -0.10 * e;
+  }
+
+  if (sleepShare > 0.001) {
+    const z = sleepShare;
+    // Curled up asleep on the ground: knees tucked in front, body slumped.
+    lulRx += -1.58 * z; lulRz += 0.04 * z;
+    lllRx += 2.98 * z;
+    rulRx += -1.58 * z; rulRz += -0.04 * z;
+    rllRx += 2.98 * z;
+    luaRx += -0.28 * z; luaRy += -0.20 * z; luaRz += -0.03 * z; llaRy += -0.85 * z; llaRx += -0.12 * z;
+    ruaRz += 0.14 * z; ruaRx += 0.06 * z; rlaRy += 0.12 * z;
+  }
 
   const nWeight = noise1(elapsed * 0.13 + 1.7);
   const nHead = noise1(elapsed * 0.19 + 11.3);
@@ -3267,6 +3418,38 @@ function update(dt) {
   }
 
   vrm.update(dt);
+  updateZzz();
+}
+
+function updateZzz() {
+  if (!zzzEl) return;
+  const show = Boolean(vrm) && sleepWeight > 0.5 && !alarmRinging;
+  if (!show || !bones.head) {
+    if (zzzShown) {
+      zzzShown = false;
+      zzzEl.classList.add('hidden');
+    }
+    return;
+  }
+  try {
+    bones.head.getWorldPosition(touchPoint);
+    touchPoint.y += Math.max(0.1, headWorldY * 0.12);
+    touchPoint.project(camera);
+    if (!Number.isFinite(touchPoint.x) || !Number.isFinite(touchPoint.y)) return;
+    const rect = canvas.getBoundingClientRect();
+    const px = rect.left + (touchPoint.x + 1) * 0.5 * rect.width;
+    const py = rect.top + (1 - (touchPoint.y + 1) * 0.5) * rect.height;
+    const left = Math.max(8, Math.min(window.innerWidth - 44, px + 12));
+    const top = Math.max(8, Math.min(window.innerHeight - 22, py - 12));
+    zzzEl.style.left = `${Math.round(left)}px`;
+    zzzEl.style.top = `${Math.round(top)}px`;
+    if (!zzzShown) {
+      zzzShown = true;
+      zzzEl.classList.remove('hidden');
+    }
+  } catch (error) {
+    // Keep the text where it was.
+  }
 }
 
 const FRAME_MS = 1000 / 30;
@@ -3314,6 +3497,15 @@ if (window.__companionTest) {
       }
     };
     const headNode = vrm && vrm.humanoid ? vrm.humanoid.getNormalizedBoneNode('head') : null;
+    let headRoll = 0;
+    try {
+      if (bones.head) {
+        const euler = new THREE.Euler().setFromQuaternion(bones.head.quaternion, 'XYZ');
+        headRoll = euler.z;
+      }
+    } catch (error) {
+      headRoll = 0;
+    }
     return {
       loaded: Boolean(vrm),
       zone: overZone,
@@ -3324,7 +3516,12 @@ if (window.__companionTest) {
       points: {
         leftHand: toClient(bones.leftHand),
         rightHand: toClient(bones.rightHand),
-        head: toClient(headNode)
+        head: toClient(headNode),
+        hips: toClient(bones.hips),
+        leftKnee: toClient(bones.leftLowerLeg),
+        rightKnee: toClient(bones.rightLowerLeg),
+        leftFoot: toClient(extraBones.leftFoot),
+        rightFoot: toClient(extraBones.rightFoot)
       },
       lastZoneAt: { head: lastZoneAt.head, hand: lastZoneAt.hand, body: lastZoneAt.body },
       highFiveUntil,
@@ -3341,7 +3538,29 @@ if (window.__companionTest) {
       alarmRingId,
       danceBpm,
       danceTarget,
+      floorSitWeight: sitAliveWeight,
+      windowSitWeight,
+      windowSitActive,
+      sleepWeight,
+      zzzVisible: Boolean(zzzEl && !zzzEl.classList.contains('hidden')),
+      headRoll,
+      windowSitEdgeFraction,
       panelHidden: panelEl.classList.contains('hidden')
     };
+  };
+  window.__companionTestControl = {
+    forceFloorSit(seconds) {
+      sitUntil = elapsed + (Number.isFinite(seconds) ? seconds : 6);
+    },
+    forceSleep(seconds) {
+      forcedSleepUntil = elapsed + (Number.isFinite(seconds) ? seconds : 6);
+    },
+    setWindowSit(payload) {
+      handleWindowSit(payload || { sitting: true, edgeFraction: windowSitEdgeFraction });
+    },
+    wake() {
+      forcedSleepUntil = 0;
+      idleActive = false;
+    }
   };
 }

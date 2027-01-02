@@ -83,5 +83,8 @@ window.companion = {
   onDailyMessage: on,
   onScale: on,
   onFullscreen: on,
-  onVrmChanged: on
+  onVrmChanged: on,
+  onWindowSit: (callback) => {
+    window.__windowSitCallback = callback;
+  }
 };

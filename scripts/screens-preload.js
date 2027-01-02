@@ -67,6 +67,9 @@ window.companion = {
   setSecondCharacter: async (payload) => ({ ok: true, enabled: Boolean(payload && payload.enabled), active: 'default', url: './assets/character.vrm' }),
   onCharacterUrl: on,
   onMultiWindow: on,
+  onWindowSit: (callback) => {
+    window.__windowSitCallback = callback;
+  },
   claimSpeaker: () => true,
   releaseSpeaker: noop,
   onStopSpeaking: on,
