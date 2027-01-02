@@ -110,7 +110,7 @@ Build the installer locally:
 npm run dist
 ```
 
-The included GitHub Actions workflow (`.github/workflows/build.yml`) builds the NSIS installer on every **Run workflow** and publishes it as a GitHub Release without code signing.
+The included GitHub Actions workflow (`.github/workflows/build.yml`) builds the NSIS installer on every **Run workflow** and publishes it as a GitHub Release without code signing. Before building, it captures screenshots of the app (character, chat, settings with CPU/RAM usage, characters panel with the second-character option, alarm banner, button menu and the second character window), checks that each screen rendered correctly, and only then builds and publishes the release; the PNGs and `report.txt` are saved in the **app-screenshots** artifact of the workflow run.
 
 ## Credits
 
@@ -138,3 +138,4 @@ Code licensed under the MIT License, see [LICENSE](LICENSE). The character model
 - **الرقص على إيقاع الموسيقى**: تستخدم نفس التقاط صوت النظام لاكتشاف الإيقاع، وتبدأ الرقص بعد ثانيتين تقريباً من تشغيل الموسيقى وتتوقف عند توقفها. سرعة الرقص تتبع الإيقاع المكتشف (وملف `.vrma` للرقص يُسرَّع أو يُبطَّأ ليطابقه). مقاطع صوتها وكلامها لا تُحسب كموسيقى. يمكن إيقافه من Settings → **Dance to music (beat sync)**.
 - **شخصية ثانية (متوقفة افتراضياً)**: من لوحة **Characters** فعّل **Show second character (own window)** واختر نموذجها من القائمة الثانية. تحصل على نافذة خاصة بها (على الجهة الأخرى من شريط المهام ويمكن سحبها)، والدردشة تبقى للشخصية الأولى فقط، وواحدة فقط تتكلم في نفس الوقت (المقاطع الصوتية والنطق بالتناوب). عند عرض شخصيتين تنخفض سرعة الإطارات (30←22 نشط / 15←10 خامل في Balanced، و20←15 / 12←9 في Low)، وتعرض Settings استهلاك **CPU** و**RAM** الحالي للتطبيق.
 - **الترخيص**: الكود برخصة MIT، والشخصية مذكورة في [CREDITS.md](CREDITS.md).
+- **التحقق قبل الإصدار**: كل بناء يلتقط صوراً لشاشات التطبيق (الشخصية، الشات، الإعدادات مع CPU/RAM، لوحة الشخصيات وخيار الشخصية الثانية، شريط المنبه، قائمة الكليك يمين، ونافذة الشخصية الثانية) ويتحقق منها قبل بناء المثبّت ونشره، وتُحفظ الصور والتقرير في Artifacts باسم **app-screenshots**.

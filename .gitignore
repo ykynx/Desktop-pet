@@ -3,5 +3,6 @@ vendor/
 dist/
 assets/voices/
 vrma-screenshots/
+app-screenshots/
 zones-test-report.txt
 window-sitter-report.txt

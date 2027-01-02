@@ -37,6 +37,20 @@ jobs:
           node scripts/test-frames.mjs
           node scripts/test-dual.mjs
 
+      - name: Capture and verify app screenshots
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          npx electron scripts/verify-screenshots.js
+
+      - name: Upload app screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-screenshots
+          path: app-screenshots
+          if-no-files-found: ignore
+
       - name: Screenshot VRMA animations
         continue-on-error: true
         timeout-minutes: 10
