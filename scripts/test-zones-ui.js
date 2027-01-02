@@ -255,6 +255,24 @@ async function run() {
     const afterHeadClick = await api();
     check('clicking the head keeps click-to-chat', afterHeadClick.panelHidden === false);
     await closeChat();
+
+    // Mouse play: start turns on the walking gait, reaching the cursor reacts and stops.
+    const hasMousePlay = await win.webContents.executeJavaScript('typeof window.__mousePlayCallback === "function"');
+    check('mouse play events are connected', hasMousePlay === true);
+    if (hasMousePlay) {
+      await win.webContents.executeJavaScript('window.__mousePlayCallback({ phase: "start" }); true');
+      await sleep(450);
+      const playing = await api();
+      check('mouse play start turns on walking', playing.mousePlayActive === true && playing.mouseWalkWeight > 0.2, `active=${playing.mousePlayActive} gait=${playing.mouseWalkWeight.toFixed(2)}`);
+      await win.webContents.executeJavaScript('window.__mousePlayCallback({ phase: "reached" }); true');
+      await sleep(300);
+      const reached = await api();
+      check(
+        'mouse play reached reacts and stops walking',
+        reached.mousePlayActive === false && reached.waveUntil > reached.elapsed && reached.happyUntil > reached.elapsed,
+        `wave=${(reached.waveUntil - reached.elapsed).toFixed(2)}s happy=${(reached.happyUntil - reached.elapsed).toFixed(2)}s`
+      );
+    }
   } catch (error) {
     failed = true;
     const message = `CRASH ${error && error.message ? error.message : String(error)}`;

@@ -42,6 +42,7 @@ const scaleSliderEl = document.getElementById('scaleSlider');
 const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
 const sitOnWindowsEl = document.getElementById('sitOnWindows');
+const mousePlayEl = document.getElementById('mousePlay');
 const perfModeEl = document.getElementById('perfMode');
 const memoryEnabledEl = document.getElementById('memoryEnabled');
 const memoryListEl = document.getElementById('memoryList');
@@ -292,6 +293,11 @@ let clipsLoaded = false;
 let clipsLoading = null;
 let perfLevel = ['low', 'balanced', 'high'].includes(bootPerfRaw) ? bootPerfRaw : 'balanced';
 let lastActiveAt = 0;
+let mousePlayActive = false;
+let mousePlayUntil = 0;
+let mouseWalkWeight = 0;
+let mousePlayEnabled = true;
+let nextMousePlayAt = 55 + Math.random() * 70;
 let lastHoverCheck = 0;
 
 const DAILY_TEXT = {
@@ -481,6 +487,7 @@ function applyOffset(bone, x, y, z) {
 }
 
 function setIgnore(value) {
+  if (mousePlayActive) value = true;
   if (value === ignoringMouse) return;
   ignoringMouse = value;
   api.setIgnoreMouseEvents(value);
@@ -739,6 +746,7 @@ async function openSettings() {
     scaleValueEl.textContent = `${Math.round(scaleValue * 100)}%`;
     startWithWindowsEl.checked = Boolean(settings.startWithWindows);
     sitOnWindowsEl.checked = settings.sitOnWindows !== false;
+    mousePlayEl.checked = settings.mousePlay !== false;
     perfModeEl.value = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : 'balanced';
     memoryEnabledEl.checked = settings.memoryEnabled !== false;
     proactiveEnabledEl.checked = settings.proactiveEnabled === true;
@@ -988,6 +996,7 @@ saveSettingsButton.addEventListener('click', async () => {
     scale: parseFloat(scaleSliderEl.value),
     startWithWindows: startWithWindowsEl.checked,
     sitOnWindows: sitOnWindowsEl.checked,
+    mousePlay: mousePlayEl.checked,
     perfMode: perfModeEl.value,
     memoryEnabled: memoryEnabledEl.checked,
     proactiveEnabled: proactiveEnabledEl.checked,
@@ -1024,6 +1033,8 @@ saveSettingsButton.addEventListener('click', async () => {
   clipVolume = parseFloat(clipVolumeEl.value);
   clipMuted = clipMutedEl.checked;
   talkLess = talkLessEl.checked;
+  mousePlayEnabled = mousePlayEl.checked;
+  if (!mousePlayEnabled && mousePlayActive) mousePlayActive = false;
   if (clipMuted) stopCurrentClip();
   setRtl(languageEl.value);
   setTimeout(() => {
@@ -1486,8 +1497,8 @@ function vrmaHasEvent(event) {
 }
 
 function vrmaIsBlocked() {
-  // Walking, dragging, sitting, sleeping and touch reactions always take priority over a .vrma clip.
-  return dragging || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
+  // Walking, dragging, sitting, sleeping, mouse play and touch reactions always take priority over a .vrma clip.
+  return dragging || mousePlayActive || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
 }
 
 function vrmaIsCalm() {
@@ -1943,6 +1954,7 @@ buttonMenuEl.addEventListener('click', (event) => {
     playVrmaEvent('greeting');
   }
   else if (action === 'sleep') forcedSleepUntil = elapsed + 20;
+  else if (action === 'mouse') requestMousePlay(true);
   else if (action === 'game') {
     showView('game');
     playEventClip(['game_start'], 'game-start', 1000);
@@ -2208,6 +2220,47 @@ if (api && api.onWalkDone) {
   });
 }
 
+function requestMousePlay(manual) {
+  if (!api || !api.mousePlay) return;
+  if (!mousePlayEnabled) {
+    if (manual) showToast('Mouse play is off in Settings');
+    return;
+  }
+  api.mousePlay()
+    .then((result) => {
+      if (!manual) return;
+      if (result && result.ok === false) {
+        if (result.reason === 'off') showToast('Mouse play is off in Settings');
+        else if (result.reason === 'busy') showToast('She is busy right now');
+      }
+    })
+    .catch(() => {});
+}
+
+if (api && api.onMousePlay) {
+  api.onMousePlay((payload) => {
+    const phase = payload && payload.phase ? payload.phase : 'stop';
+    if (phase === 'start') {
+      mousePlayActive = true;
+      mousePlayUntil = elapsed + 15.5;
+      nextMousePlayAt = elapsed + 70 + Math.random() * 110;
+    } else if (phase === 'reached') {
+      mousePlayActive = false;
+      nextMousePlayAt = elapsed + 70 + Math.random() * 110;
+      waveUntil = elapsed + 1.7;
+      happyUntil = Math.max(happyUntil, elapsed + 2.5);
+      moodTargetHappy = 1;
+      moodTargetSad = 0;
+      moodTargetSurprised = 0;
+      moodUntil = elapsed + 2.5;
+      playEventClip(['happy', 'laugh', 'cheer', 'hello', 'wave'], 'mouseplay', 1500);
+    } else {
+      mousePlayActive = false;
+      nextMousePlayAt = Math.max(nextMousePlayAt, elapsed + 45 + Math.random() * 60);
+    }
+  });
+}
+
 if (api && api.onDailyMessage) {
   api.onDailyMessage((payload) => {
     if (!payload || !payload.kind) return;
@@ -2260,6 +2313,7 @@ function startWithSettings(settings) {
     clipVolume = Number.isFinite(settings.clipVolume) ? settings.clipVolume : 0.9;
     clipMuted = settings.clipMuted === true;
     talkLess = settings.talkLess === true;
+    mousePlayEnabled = settings.mousePlay !== false;
     perfLevel = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : (bootPerf ? 'low' : 'balanced');
     renderer.setPixelRatio(perfLevel === 'high' ? 1.25 : 1);
     if (contactShadow) contactShadow.visible = perfLevel !== 'low';
@@ -2437,11 +2491,20 @@ function update(dt) {
   const startleNow = elapsed < startleUntil;
   startleWeight += ((startleNow ? 1 : 0) - startleWeight) * Math.min(1, dt * (startleNow ? 12 : 5));
 
+  if (mousePlayActive && elapsed >= mousePlayUntil) mousePlayActive = false;
+  const mouseWalking = mousePlayActive && !dragging && elapsed < mousePlayUntil;
+  mouseWalkWeight += ((mouseWalking ? 1 : 0) - mouseWalkWeight) * Math.min(1, dt * (mouseWalking ? 10 : 6));
+  if (!mousePlayActive && mousePlayEnabled && elapsed >= nextMousePlayAt) {
+    nextMousePlayAt = elapsed + 75 + Math.random() * 120;
+    const calmForPlay = !dragging && !menuOpen && !chatOpen && sleepWeight < 0.2 && danceWeight < 0.2 && waveWeight < 0.2 && sitAliveWeight < 0.2 && !currentClip;
+    if (calmForPlay && vrm && api && api.mousePlay) requestMousePlay(false);
+  }
+
   const ttsSpeaking = talking || (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
   const mouthTarget = Math.max(ttsSpeaking ? 1 : 0, clipMouthLevel);
   mouthWeight += (mouthTarget - mouthWeight) * Math.min(1, dt * 14);
 
-  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && elapsed >= walkingUntil && !pendingWalk;
+  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && !mousePlayActive && elapsed >= walkingUntil && !pendingWalk;
   if (elapsed >= nextAliveAt && calmAlive) {
     if (Math.random() < 0.55) {
       const dir = Math.random() < 0.5 ? -1 : 1;
@@ -2644,27 +2707,29 @@ function update(dt) {
     }
   }
 
-  if (walkWeight > 0.001 && s < 0.5) {
-    const cadence = Math.min(10.5, Math.max(4.5, walkSpeedPx * 0.14));
+  const gaitWeight = Math.max(walkWeight, mouseWalkWeight);
+  if (gaitWeight > 0.001 && s < 0.5) {
+    const useMouseGait = mouseWalkWeight > walkWeight;
+    const cadence = useMouseGait ? 8.5 : Math.min(10.5, Math.max(4.5, walkSpeedPx * 0.14));
     walkPhase += dt * cadence;
-    const stride = Math.min(1.15, Math.max(0.55, walkSpeedPx / 85));
+    const stride = useMouseGait ? 0.9 : Math.min(1.15, Math.max(0.55, walkSpeedPx / 85));
     const swing = Math.sin(walkPhase);
     const swing2 = Math.sin(walkPhase + Math.PI);
     const bob = Math.abs(Math.cos(walkPhase));
-    lulRx += (-0.04 + 0.52 * stride * swing) * walkWeight;
-    rulRx += (-0.04 + 0.52 * stride * swing2) * walkWeight;
-    lllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2))) * walkWeight;
-    rllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2 + Math.PI))) * walkWeight;
-    llaRy += -(0.28 + 0.22 * Math.max(0, swing)) * walkWeight;
-    rlaRy += (0.28 + 0.22 * Math.max(0, swing2)) * walkWeight;
-    luaRx += -0.4 * stride * swing * walkWeight;
-    ruaRx += 0.4 * stride * swing2 * walkWeight;
-    hipsRy += 0.09 * swing * walkWeight;
-    hipsRz += 0.055 * swing * walkWeight;
-    chestRy += -0.1 * swing * walkWeight;
-    spineRz += 0.03 * swing * walkWeight;
-    hipsDrop += -0.035 * bob * walkWeight;
-    headRx += 0.03 * Math.sin(walkPhase * 2) * walkWeight;
+    lulRx += (-0.04 + 0.52 * stride * swing) * gaitWeight;
+    rulRx += (-0.04 + 0.52 * stride * swing2) * gaitWeight;
+    lllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2))) * gaitWeight;
+    rllRx += (0.1 + 0.5 * Math.max(0, Math.sin(walkPhase + Math.PI / 2 + Math.PI))) * gaitWeight;
+    llaRy += -(0.28 + 0.22 * Math.max(0, swing)) * gaitWeight;
+    rlaRy += (0.28 + 0.22 * Math.max(0, swing2)) * gaitWeight;
+    luaRx += -0.4 * stride * swing * gaitWeight;
+    ruaRx += 0.4 * stride * swing2 * gaitWeight;
+    hipsRy += 0.09 * swing * gaitWeight;
+    hipsRz += 0.055 * swing * gaitWeight;
+    chestRy += -0.1 * swing * gaitWeight;
+    spineRz += 0.03 * swing * gaitWeight;
+    hipsDrop += -0.035 * bob * gaitWeight;
+    headRx += 0.03 * Math.sin(walkPhase * 2) * gaitWeight;
   }
 
   if (dragWeight > 0.001) {
@@ -2811,7 +2876,7 @@ function update(dt) {
 
   updateVrma(dt);
 
-  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || highFiveWeight > 0.05 || shyWeight > 0.05 || startleWeight > 0.05 || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
+  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || highFiveWeight > 0.05 || shyWeight > 0.05 || startleWeight > 0.05 || mousePlayActive || mouseWalkWeight > 0.05 || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
     lastActiveAt = elapsed;
   }
 
@@ -2884,6 +2949,8 @@ if (window.__companionTest) {
       startleWeight,
       happyUntil,
       waveUntil,
+      mousePlayActive,
+      mouseWalkWeight,
       panelHidden: panelEl.classList.contains('hidden')
     };
   };

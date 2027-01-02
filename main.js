@@ -8,6 +8,7 @@ const memoryStore = require('./lib/memory.js');
 const vrmaStore = require('./lib/vrma.js');
 const sitMath = require('./lib/sit-math.js');
 const { WindowSitter } = require('./lib/window-sitter.js');
+const mousePlayMath = require('./lib/mouse-play.js');
 
 const APP_SCHEME = 'app';
 const IDLE_SECONDS = 120;
@@ -101,6 +102,10 @@ let sitter = null;
 let sitTarget = null;
 let sitDropSeq = 0;
 let sitErrorLogged = false;
+const MOUSE_PLAY_MAX_MS = 15000;
+const MOUSE_PLAY_SPEED = 320;
+const MOUSE_PLAY_TOLERANCE = 6;
+let mousePlay = null;
 
 let uiScale = 1;
 let chatPanelOpen = false;
@@ -572,7 +577,10 @@ function createWindow() {
     }
   });
 
-  mainWindow.on('hide', () => sendPaused(true));
+  mainWindow.on('hide', () => {
+    if (mousePlay) stopMousePlay('stop');
+    sendPaused(true);
+  });
   mainWindow.on('show', () => sendPaused(false));
   mainWindow.on('minimize', () => sendPaused(true));
   mainWindow.on('restore', () => sendPaused(false));
@@ -801,9 +809,114 @@ async function handleWindowDrop() {
   dropToTaskbar();
 }
 
+function sendPointerFromCursor(bounds, cursor) {
+  const viewWidth = Math.round(VIEW_WIDTH * uiScale);
+  const viewHeight = Math.round(VIEW_HEIGHT * uiScale);
+  const left = bounds.x + bounds.width - viewWidth;
+  let nx = ((cursor.x - left) / viewWidth) * 2 - 1;
+  let ny = -(((cursor.y - bounds.y) / viewHeight) * 2 - 1);
+  nx = Math.max(-1, Math.min(1, nx));
+  ny = Math.max(-1, Math.min(1, ny));
+  const key = `${nx.toFixed(2)},${ny.toFixed(2)}`;
+  if (key !== lastCursorSent) {
+    lastCursorSent = key;
+    send('global-pointer', { x: nx, y: ny });
+  }
+}
+
+function stopMousePlay(phase) {
+  if (!mousePlay) return;
+  clearInterval(mousePlay.timer);
+  mousePlay = null;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    // Never leave her window capturing clicks after mouse play.
+    mouseIgnored = true;
+    try {
+      mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    } catch (error) {
+      // Ignore.
+    }
+  }
+  send('mouse-play', { phase: phase || 'stop' });
+}
+
+function mousePlayTick() {
+  if (!mousePlay) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || fullscreenActive) {
+    stopMousePlay('stop');
+    return;
+  }
+  const now = Date.now();
+  if (now - mousePlay.startedAt >= MOUSE_PLAY_MAX_MS) {
+    stopMousePlay('stop');
+    return;
+  }
+  try {
+    const bounds = mainWindow.getBounds();
+    const size = viewSize(uiScale);
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursor);
+    const target = mousePlayMath.chooseTarget({
+      bounds,
+      cursor,
+      displayBounds: display.bounds,
+      viewWidth: size.width,
+      viewHeight: size.height
+    });
+    if (!target) {
+      stopMousePlay('stop');
+      return;
+    }
+    const dx = target.x - bounds.x;
+    const dy = target.y - bounds.y;
+    if (Math.hypot(dx, dy) <= MOUSE_PLAY_TOLERANCE) {
+      mainWindow.setBounds({ x: target.x, y: target.y, width: bounds.width, height: bounds.height });
+      stopMousePlay('reached');
+      return;
+    }
+    const dt = Math.min(0.08, Math.max(0.008, (now - mousePlay.lastTime) / 1000));
+    mousePlay.lastTime = now;
+    const speed = MOUSE_PLAY_SPEED * Math.max(0.8, Math.min(1.4, uiScale));
+    const step = mousePlayMath.stepToward(bounds, target, speed, dt);
+    if (!step) {
+      stopMousePlay('stop');
+      return;
+    }
+    const nextBounds = { x: step.x, y: step.y, width: bounds.width, height: bounds.height };
+    mainWindow.setBounds(nextBounds);
+    sendPointerFromCursor(nextBounds, cursor);
+  } catch (error) {
+    stopMousePlay('stop');
+  }
+}
+
+function startMousePlay() {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return { ok: false, reason: 'hidden' };
+  if (dragState || fullscreenActive) return { ok: false, reason: 'busy' };
+  if (!loadSettings().mousePlay) return { ok: false, reason: 'off' };
+  if (mousePlay) return { ok: true };
+  stopDrag();
+  stopDropAnimation();
+  stopWalkAnimation();
+  if (sitTarget) detachSit();
+  sitDropSeq++;
+  mousePlay = { timer: null, startedAt: Date.now(), lastTime: Date.now() };
+  mouseIgnored = true;
+  try {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  } catch (error) {
+    // Ignore.
+  }
+  send('mouse-play', { phase: 'start' });
+  mousePlay.timer = setInterval(mousePlayTick, 33);
+  mousePlayTick();
+  return { ok: true };
+}
+
 function startDrag() {
   stopDrag();
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mousePlay) stopMousePlay('stop');
   sitDropSeq++;
   stopDropAnimation();
   stopWalkAnimation();
@@ -879,6 +992,7 @@ function loadSettings() {
     clipMuted: stored.clipMuted === true,
     talkLess: stored.talkLess === true,
     sitOnWindows: stored.sitOnWindows !== false,
+    mousePlay: stored.mousePlay !== false,
     perfMode: normalizePerfMode(stored.perfMode),
     memoryEnabled: stored.memoryEnabled !== false,
     proactiveEnabled: stored.proactiveEnabled === true,
@@ -1483,6 +1597,7 @@ ipcMain.handle('settings:save', (event, payload) => {
   const clipMuted = payload && typeof payload.clipMuted === 'boolean' ? payload.clipMuted : current.clipMuted;
   const talkLess = payload && typeof payload.talkLess === 'boolean' ? payload.talkLess : current.talkLess;
   const sitOnWindows = payload && typeof payload.sitOnWindows === 'boolean' ? payload.sitOnWindows : current.sitOnWindows;
+  const mousePlayEnabled = payload && typeof payload.mousePlay === 'boolean' ? payload.mousePlay : current.mousePlay;
   const perfMode = payload && payload.perfMode !== undefined ? normalizePerfMode(payload.perfMode) : current.perfMode;
   const memoryEnabled = payload && typeof payload.memoryEnabled === 'boolean' ? payload.memoryEnabled : current.memoryEnabled;
   const proactiveEnabled = payload && typeof payload.proactiveEnabled === 'boolean' ? payload.proactiveEnabled : current.proactiveEnabled;
@@ -1514,6 +1629,7 @@ ipcMain.handle('settings:save', (event, payload) => {
       clipMuted,
       talkLess,
       sitOnWindows,
+      mousePlay: mousePlayEnabled,
       perfMode,
       memoryEnabled,
       proactiveEnabled,
@@ -1534,6 +1650,7 @@ ipcMain.handle('settings:save', (event, payload) => {
     } else if (process.platform === 'win32') {
       setTimeout(prewarmSitter, 400);
     }
+    if (!mousePlayEnabled && mousePlay) stopMousePlay('stop');
     if (perfMode !== current.perfMode && mainWindow && !mainWindow.isDestroyed()) {
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1980,7 +2097,8 @@ ipcMain.on('chat:stop', () => {
 });
 
 ipcMain.on('set-ignore', (_event, ignore) => {
-  const value = Boolean(ignore);
+  let value = Boolean(ignore);
+  if (mousePlay) value = true;
   if (value === mouseIgnored) return;
   mouseIgnored = value;
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1991,7 +2109,13 @@ ipcMain.on('set-ignore', (_event, ignore) => {
 ipcMain.on('drag:start', () => startDrag());
 ipcMain.on('drag:end', () => stopDrag());
 
+ipcMain.handle('mouse-play:start', (event) => {
+  if (!isTrustedSender(event)) return { ok: false };
+  return startMousePlay();
+});
+
 ipcMain.on('window:hide', () => {
+  if (mousePlay) stopMousePlay('stop');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
 });
 
@@ -2181,18 +2305,7 @@ function startCursorWatch() {
     try {
       const bounds = mainWindow.getBounds();
       const cursor = screen.getCursorScreenPoint();
-      const viewWidth = Math.round(VIEW_WIDTH * uiScale);
-      const viewHeight = Math.round(VIEW_HEIGHT * uiScale);
-      const left = bounds.x + bounds.width - viewWidth;
-      let nx = ((cursor.x - left) / viewWidth) * 2 - 1;
-      let ny = -(((cursor.y - bounds.y) / viewHeight) * 2 - 1);
-      nx = Math.max(-1, Math.min(1, nx));
-      ny = Math.max(-1, Math.min(1, ny));
-      const key = `${nx.toFixed(2)},${ny.toFixed(2)}`;
-      if (key !== lastCursorSent) {
-        lastCursorSent = key;
-        send('global-pointer', { x: nx, y: ny });
-      }
+      sendPointerFromCursor(bounds, cursor);
     } catch (error) {
       // Ignore cursor errors.
     }
@@ -2304,6 +2417,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     stopDrag();
+    stopMousePlay('stop');
     sitTarget = null;
     if (sitter) sitter.stop();
     for (const handle of activeTimers) clearTimeout(handle);

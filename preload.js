@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('companion', {
   onPlayClip: (callback) => ipcRenderer.on('play-clip', (_event, payload) => callback(payload)),
   onGlobalPointer: (callback) => ipcRenderer.on('global-pointer', (_event, value) => callback(value)),
   onWalkDone: (callback) => ipcRenderer.on('alive:walk-done', () => callback()),
+  onMousePlay: (callback) => ipcRenderer.on('mouse-play', (_event, payload) => callback(payload)),
+  mousePlay: () => ipcRenderer.invoke('mouse-play:start'),
   onDailyMessage: (callback) => ipcRenderer.on('daily:message', (_event, payload) => callback(payload)),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (payload) => ipcRenderer.invoke('settings:save', payload),

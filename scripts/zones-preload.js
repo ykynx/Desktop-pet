@@ -40,6 +40,10 @@ window.companion = {
   onProactive: on,
   onGlobalPointer: on,
   onWalkDone: on,
+  mousePlay: async () => ({ ok: true }),
+  onMousePlay: (callback) => {
+    window.__mousePlayCallback = callback;
+  },
   onDailyMessage: on,
   onScale: on,
   onFullscreen: on,
