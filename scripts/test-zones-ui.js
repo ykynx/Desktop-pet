@@ -313,6 +313,63 @@ async function run() {
         JSON.stringify(added)
       );
     }
+
+    // Secondary window renderer: loads a character, never opens the chat and hides chat-only menu buttons.
+    const secondWin = new BrowserWindow({
+      width: 420,
+      height: 640,
+      x: 40,
+      y: 40,
+      show: true,
+      frame: false,
+      skipTaskbar: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'zones-preload.js'),
+        contextIsolation: false,
+        sandbox: false,
+        backgroundThrottling: false
+      }
+    });
+    try {
+      await secondWin.loadURL(`http://127.0.0.1:${port}/index.html?secondary=1&perf=balanced`);
+      await waitFor(
+        () => secondWin.webContents.executeJavaScript('Boolean(window.__companionTestApi) && window.__companionTestApi().loaded'),
+        60000,
+        'secondary character load'
+      );
+      await sleep(500);
+      const apiSecond = () => secondWin.webContents.executeJavaScript('window.__companionTestApi()');
+      const dispatchSecond = (name, init) =>
+        secondWin.webContents.executeJavaScript(
+          `window.dispatchEvent(new MouseEvent(${JSON.stringify(name)}, ${JSON.stringify({ bubbles: true, cancelable: true, button: 0, ...init })})); true`
+        );
+      const rectSecond = (await apiSecond()).rect;
+      const bx = rectSecond.left + rectSecond.width * 0.5;
+      const by = rectSecond.top + rectSecond.height * 0.62;
+      await dispatchSecond('mousemove', { clientX: bx, clientY: by });
+      await sleep(140);
+      await dispatchSecond('mousedown', { clientX: bx, clientY: by, screenX: bx, screenY: by });
+      await sleep(40);
+      await dispatchSecond('mouseup', { clientX: bx, clientY: by, screenX: bx, screenY: by });
+      await sleep(450);
+      const secondState = await apiSecond();
+      const menuHidden = await secondWin.webContents.executeJavaScript(
+        '["chat", "settings", "characters", "exit"].every((a) => document.querySelector(`#buttonMenu [data-action="${a}"]`).classList.contains("hidden"))'
+      );
+      check(
+        'second character loads without the chat panel or chat menu buttons',
+        secondState.loaded === true && secondState.panelHidden === true && menuHidden === true,
+        `loaded=${secondState.loaded} panelHidden=${secondState.panelHidden} menuHidden=${menuHidden}`
+      );
+      const usageExists = await secondWin.webContents.executeJavaScript('Boolean(document.getElementById("secondCharacterEnabled")) && Boolean(document.getElementById("usageStatus"))');
+      check('characters and usage controls exist in the page', usageExists === true);
+    } finally {
+      try {
+        secondWin.destroy();
+      } catch (error) {
+        // Ignore.
+      }
+    }
   } catch (error) {
     failed = true;
     const message = `CRASH ${error && error.message ? error.message : String(error)}`;

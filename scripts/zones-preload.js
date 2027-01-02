@@ -22,7 +22,14 @@ window.companion = {
   getSettings: async () => null,
   saveSettings: async () => ({ ok: true }),
   chooseVrm: async () => null,
-  getCharacters: async () => ({ active: 'default', url: './assets/character.vrm', list: [] }),
+  getCharacters: async () => ({
+    active: 'default',
+    url: './assets/character.vrm',
+    list: [],
+    secondEnabled: false,
+    secondActive: 'default',
+    secondUrl: './assets/character.vrm'
+  }),
   selectCharacter: async () => ({ ok: true, url: './assets/character.vrm' }),
   welcomeFinish: async () => ({ ok: true }),
   chatSend: async () => ({ ok: true, text: 'hi' }),
