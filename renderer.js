@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { resolveTouchZone, nearestHandId, createStrokeState, updateStroke, cooldownReady, ZONE_COOLDOWNS } from './lib/zones.js';
+import { createBeatState, resetBeatState, updateBeat, bassEnergy, tempoFromBpm, danceSpeedScale } from './lib/beat.js';
 
 const api = window.companion;
 const canvas = document.getElementById('stage');
@@ -43,6 +44,7 @@ const scaleValueEl = document.getElementById('scaleValue');
 const startWithWindowsEl = document.getElementById('startWithWindows');
 const sitOnWindowsEl = document.getElementById('sitOnWindows');
 const mousePlayEl = document.getElementById('mousePlay');
+const danceToMusicEl = document.getElementById('danceToMusic');
 const perfModeEl = document.getElementById('perfMode');
 const memoryEnabledEl = document.getElementById('memoryEnabled');
 const memoryListEl = document.getElementById('memoryList');
@@ -349,6 +351,7 @@ function stopCurrentClip() {
       // Ignore stop errors.
     }
     currentClip = null;
+    selfAudioQuietUntil = Math.max(selfAudioQuietUntil, performance.now() + SELF_AUDIO_TAIL_MS);
   }
   clipMouthLevel = 0;
   hideSubtitle();
@@ -464,11 +467,20 @@ let audioStream = null;
 let audioContext = null;
 let audioAnalyser = null;
 let audioData = null;
+let audioFreqData = null;
 let audioStarting = false;
 let audioRetryAt = 0;
 let loudTime = 0;
 let quietTime = 0;
 let danceTarget = false;
+let danceBpm = 0;
+let danceToMusicEnabled = true;
+let selfAudioQuietUntil = 0;
+let selfSpeechWas = false;
+const beatState = createBeatState();
+const DANCE_START_SECONDS = 2;
+const DANCE_STOP_SECONDS = 2;
+const SELF_AUDIO_TAIL_MS = 500;
 
 const restPose = new Map();
 const offsetEuler = new THREE.Euler();
@@ -761,6 +773,7 @@ async function openSettings() {
     startWithWindowsEl.checked = Boolean(settings.startWithWindows);
     sitOnWindowsEl.checked = settings.sitOnWindows !== false;
     mousePlayEl.checked = settings.mousePlay !== false;
+    danceToMusicEl.checked = settings.danceToMusic !== false;
     perfModeEl.value = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : 'balanced';
     memoryEnabledEl.checked = settings.memoryEnabled !== false;
     proactiveEnabledEl.checked = settings.proactiveEnabled === true;
@@ -1011,6 +1024,7 @@ saveSettingsButton.addEventListener('click', async () => {
     startWithWindows: startWithWindowsEl.checked,
     sitOnWindows: sitOnWindowsEl.checked,
     mousePlay: mousePlayEl.checked,
+    danceToMusic: danceToMusicEl.checked,
     perfMode: perfModeEl.value,
     memoryEnabled: memoryEnabledEl.checked,
     proactiveEnabled: proactiveEnabledEl.checked,
@@ -1049,6 +1063,15 @@ saveSettingsButton.addEventListener('click', async () => {
   talkLess = talkLessEl.checked;
   mousePlayEnabled = mousePlayEl.checked;
   if (!mousePlayEnabled && mousePlayActive) mousePlayActive = false;
+  danceToMusicEnabled = danceToMusicEl.checked;
+  if (!danceToMusicEnabled) {
+    danceTarget = false;
+    loudTime = 0;
+    quietTime = 0;
+    stopAudioWatch();
+  } else if (reactions.dance) {
+    ensureAudioWatch();
+  }
   if (clipMuted) stopCurrentClip();
   setRtl(languageEl.value);
   setTimeout(() => {
@@ -1058,16 +1081,16 @@ saveSettingsButton.addEventListener('click', async () => {
 });
 
 async function startAudioWatch() {
-  if (audioStream || audioStarting || !reactions.dance) return;
+  if (audioStream || audioStarting || !reactions.dance || !danceToMusicEnabled) return;
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') return;
 
   audioStarting = true;
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
 
-    if (!reactions.dance || stream.getAudioTracks().length === 0) {
+    if (!reactions.dance || !danceToMusicEnabled || stream.getAudioTracks().length === 0) {
       stream.getTracks().forEach((track) => track.stop());
-      if (reactions.dance) audioRetryAt = performance.now() + 3000;
+      if (reactions.dance && danceToMusicEnabled) audioRetryAt = performance.now() + 3000;
       return;
     }
 
@@ -1075,10 +1098,11 @@ async function startAudioWatch() {
     audioContext = new AudioContext();
     const source = audioContext.createMediaStreamSource(stream);
     audioAnalyser = audioContext.createAnalyser();
-    audioAnalyser.fftSize = 512;
-    audioAnalyser.smoothingTimeConstant = 0.4;
+    audioAnalyser.fftSize = 1024;
+    audioAnalyser.smoothingTimeConstant = 0.35;
     source.connect(audioAnalyser);
     audioData = new Uint8Array(audioAnalyser.fftSize);
+    audioFreqData = new Uint8Array(audioAnalyser.frequencyBinCount);
     stream.getVideoTracks().forEach((track) => track.stop());
 
     if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
@@ -1097,6 +1121,8 @@ function stopAudioWatch() {
   danceTarget = false;
   loudTime = 0;
   quietTime = 0;
+  danceBpm = 0;
+  resetBeatState(beatState);
 
   if (audioStream) {
     audioStream.getTracks().forEach((track) => track.stop());
@@ -1108,10 +1134,11 @@ function stopAudioWatch() {
   }
   audioAnalyser = null;
   audioData = null;
+  audioFreqData = null;
 }
 
 function ensureAudioWatch() {
-  if (!reactions.dance) return;
+  if (!reactions.dance || !danceToMusicEnabled) return;
 
   if (audioStream) {
     if (audioContext && audioContext.state === 'suspended') audioContext.resume().catch(() => {});
@@ -1127,6 +1154,20 @@ function updateAudio(dt) {
     danceTarget = false;
     return;
   }
+  const nowMs = performance.now();
+  const speechNow = Boolean(window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+  if (selfSpeechWas && !speechNow) {
+    selfAudioQuietUntil = Math.max(selfAudioQuietUntil, nowMs + SELF_AUDIO_TAIL_MS);
+  }
+  selfSpeechWas = speechNow;
+  if (!danceToMusicEnabled) {
+    danceTarget = false;
+    loudTime = 0;
+    quietTime = 0;
+    return;
+  }
+  // Her own voice clips, her speech and the loopback tail must not start or stop the dance.
+  if (currentClip || talking || speechNow || nowMs < selfAudioQuietUntil) return;
 
   audioAnalyser.getByteTimeDomainData(audioData);
   let sum = 0;
@@ -1136,14 +1177,21 @@ function updateAudio(dt) {
   }
   const rms = Math.sqrt(sum / audioData.length);
 
+  if (audioFreqData) {
+    audioAnalyser.getByteFrequencyData(audioFreqData);
+    const bass = bassEnergy(audioFreqData, audioContext ? audioContext.sampleRate : 48000);
+    updateBeat(beatState, bass, nowMs);
+    if (beatState.bpm > 0) danceBpm = beatState.bpm;
+  }
+
   if (rms > 0.015) {
     loudTime += dt;
     quietTime = 0;
-    if (loudTime > 0.25) danceTarget = true;
+    if (loudTime >= DANCE_START_SECONDS) danceTarget = true;
   } else {
     quietTime += dt;
     loudTime = 0;
-    if (quietTime > 2.2) danceTarget = false;
+    if (quietTime >= DANCE_STOP_SECONDS) danceTarget = false;
   }
 }
 
@@ -2192,7 +2240,7 @@ if (api && api.onReaction) {
     reactions[state.name] = Boolean(state.enabled);
 
     if (state.name === 'dance') {
-      if (reactions.dance) ensureAudioWatch();
+      if (reactions.dance && danceToMusicEnabled) ensureAudioWatch();
       else stopAudioWatch();
     }
     if (state.name === 'sleep' && !reactions.sleep) idleActive = false;
@@ -2463,6 +2511,7 @@ function startWithSettings(settings) {
     clipMuted = settings.clipMuted === true;
     talkLess = settings.talkLess === true;
     mousePlayEnabled = settings.mousePlay !== false;
+    danceToMusicEnabled = settings.danceToMusic !== false;
     perfLevel = ['low', 'balanced', 'high'].includes(settings.perfMode) ? settings.perfMode : (bootPerf ? 'low' : 'balanced');
     renderer.setPixelRatio(perfLevel === 'high' ? 1.25 : 1);
     if (contactShadow) contactShadow.visible = perfLevel !== 'low';
@@ -2608,10 +2657,20 @@ function update(dt) {
     clipMouthLevel += (0 - clipMouthLevel) * Math.min(1, dt * 10);
   }
 
-  const musicPlaying = reactions.dance && (danceTarget || elapsed < forcedDanceUntil);
+  const musicPlaying = (danceToMusicEnabled && reactions.dance && danceTarget) || (reactions.dance && elapsed < forcedDanceUntil);
   danceWeight += ((musicPlaying ? 1 : 0) - danceWeight) * Math.min(1, dt * 4);
   if (musicPlaying && !prevDancing && voiceClips.length) playEventClip(['dance', 'happy'], 'dance', 8000);
   if (musicPlaying) {
+    if (vrmaCurrent && vrmaCurrentEvent === 'dance') {
+      const tempoScale = danceSpeedScale(danceBpm);
+      if (Math.abs(vrmaCurrent.action.timeScale - tempoScale) > 0.02) {
+        try {
+          vrmaCurrent.action.setEffectiveTimeScale(tempoScale);
+        } catch (error) {
+          // Ignore.
+        }
+      }
+    }
     if ((!vrmaCurrent || vrmaCurrentEvent === 'idle') && elapsed >= vrmaNextDanceAt) {
       if (!playVrmaEvent('dance')) vrmaNextDanceAt = elapsed + 0.5;
     }
@@ -2707,7 +2766,7 @@ function update(dt) {
 
   const calm = Math.max(s, t * 0.7);
   breathPhase += dt * ((Math.PI * 2) / (4.2 + calm * 2.6));
-  beatPhase += dt * (112 / 60) * Math.PI * 2;
+  beatPhase += dt * (tempoFromBpm(danceBpm) / 60) * Math.PI * 2;
 
   const breath = Math.sin(breathPhase);
   const sway = Math.sin((elapsed / 9.0) * Math.PI * 2);
@@ -3109,6 +3168,8 @@ if (window.__companionTest) {
       mouseWalkWeight,
       alarmRinging,
       alarmRingId,
+      danceBpm,
+      danceTarget,
       panelHidden: panelEl.classList.contains('hidden')
     };
   };

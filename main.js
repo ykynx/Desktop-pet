@@ -1082,6 +1082,7 @@ function loadSettings() {
     talkLess: stored.talkLess === true,
     sitOnWindows: stored.sitOnWindows !== false,
     mousePlay: stored.mousePlay !== false,
+    danceToMusic: stored.danceToMusic !== false,
     perfMode: normalizePerfMode(stored.perfMode),
     memoryEnabled: stored.memoryEnabled !== false,
     proactiveEnabled: stored.proactiveEnabled === true,
@@ -1687,6 +1688,7 @@ ipcMain.handle('settings:save', (event, payload) => {
   const talkLess = payload && typeof payload.talkLess === 'boolean' ? payload.talkLess : current.talkLess;
   const sitOnWindows = payload && typeof payload.sitOnWindows === 'boolean' ? payload.sitOnWindows : current.sitOnWindows;
   const mousePlayEnabled = payload && typeof payload.mousePlay === 'boolean' ? payload.mousePlay : current.mousePlay;
+  const danceToMusicEnabled = payload && typeof payload.danceToMusic === 'boolean' ? payload.danceToMusic : current.danceToMusic;
   const perfMode = payload && payload.perfMode !== undefined ? normalizePerfMode(payload.perfMode) : current.perfMode;
   const memoryEnabled = payload && typeof payload.memoryEnabled === 'boolean' ? payload.memoryEnabled : current.memoryEnabled;
   const proactiveEnabled = payload && typeof payload.proactiveEnabled === 'boolean' ? payload.proactiveEnabled : current.proactiveEnabled;
@@ -1719,6 +1721,7 @@ ipcMain.handle('settings:save', (event, payload) => {
       talkLess,
       sitOnWindows,
       mousePlay: mousePlayEnabled,
+      danceToMusic: danceToMusicEnabled,
       perfMode,
       memoryEnabled,
       proactiveEnabled,
