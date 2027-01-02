@@ -12,21 +12,22 @@ function assert(condition, message) {
 
 const display = { x: 0, y: 0, width: 1920, height: 1080 };
 const bounds = { x: 1400, y: 440, width: 420, height: 640 };
+const rectOf = (target) => ({ x: target.x, y: target.y, width: bounds.width, height: bounds.height });
 
 // Cursor above the window: she is placed below it.
 const below = play.chooseTarget({ bounds, cursor: { x: 600, y: 300 }, displayBounds: display, viewWidth: 420, viewHeight: 640 });
 assert(below.side === 'below' && below.y === 328 && below.x === 390, 'stands below a high cursor');
-assert(play.cursorOutsideWindow(below, { x: 600, y: 300 }, 20), 'below placement leaves the cursor outside the window');
+assert(play.cursorOutsideWindow(rectOf(below), { x: 600, y: 300 }, 20), 'below placement leaves the cursor outside the window');
 
 // Cursor near the bottom: she is placed above it.
 const above = play.chooseTarget({ bounds, cursor: { x: 600, y: 900 }, displayBounds: display, viewWidth: 420, viewHeight: 640 });
 assert(above.side === 'above' && above.y === 232, 'stands above a low cursor');
-assert(play.cursorOutsideWindow(above, { x: 600, y: 900 }, 20), 'above placement leaves the cursor outside the window');
+assert(play.cursorOutsideWindow(rectOf(above), { x: 600, y: 900 }, 20), 'above placement leaves the cursor outside the window');
 
 // Cursor in the middle with no room above or below: she stands to the side.
 const right = play.chooseTarget({ bounds, cursor: { x: 600, y: 500 }, displayBounds: display, viewWidth: 420, viewHeight: 640 });
 assert(right.side === 'right' && right.x === 628, 'stands to the side of a mid-screen cursor');
-assert(play.cursorOutsideWindow(right, { x: 600, y: 500 }, 20), 'side placement leaves the cursor outside the window');
+assert(play.cursorOutsideWindow(rectOf(right), { x: 600, y: 500 }, 20), 'side placement leaves the cursor outside the window');
 
 // Chat panel open: the view stays centered on the cursor.
 const panelBounds = { x: 700, y: 440, width: 760, height: 640 };
@@ -37,7 +38,7 @@ assert(panelTarget.x + panelBounds.width - 420 + 210 === 600, 'character view is
 // Left of cursor when the right side has no room.
 const left = play.chooseTarget({ bounds, cursor: { x: 1700, y: 500 }, displayBounds: display, viewWidth: 420, viewHeight: 640 });
 assert(left.side === 'left' && left.x + bounds.width === 1672, 'stands left of a cursor near the right edge');
-assert(play.cursorOutsideWindow(left, { x: 1700, y: 500 }, 20), 'left placement leaves the cursor outside the window');
+assert(play.cursorOutsideWindow(rectOf(left), { x: 1700, y: 500 }, 20), 'left placement leaves the cursor outside the window');
 
 // Second monitor to the left (negative coordinates).
 const leftDisplay = { x: -1920, y: 0, width: 1920, height: 1080 };
