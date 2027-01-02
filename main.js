@@ -10,6 +10,7 @@ const sitMath = require('./lib/sit-math.js');
 const { WindowSitter } = require('./lib/window-sitter.js');
 const mousePlayMath = require('./lib/mouse-play.js');
 const alarmStore = require('./lib/alarms.js');
+const dualWindows = require('./lib/dual.js');
 
 const APP_SCHEME = 'app';
 const IDLE_SECONDS = 120;
@@ -95,6 +96,12 @@ const DEFAULT_SETTINGS = {
 
 let mainWindow = null;
 let welcomeWindow = null;
+let secondWindow = null;
+let secondWindowCharacterId = '';
+let speakerWindow = null;
+let speakerTimer = null;
+let secondDropTimer = null;
+let secondWalkTimer = null;
 let tray = null;
 let dragState = null;
 let mouseIgnored = true;
@@ -219,6 +226,7 @@ function isTrustedSender(event) {
   const sender = event && event.sender;
   if (!sender) return false;
   if (mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents) return true;
+  if (secondWindow && !secondWindow.isDestroyed() && sender === secondWindow.webContents) return true;
   if (welcomeWindow && !welcomeWindow.isDestroyed() && sender === welcomeWindow.webContents) return true;
   return false;
 }
@@ -226,6 +234,68 @@ function isTrustedSender(event) {
 function send(channel, value) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, value);
+  }
+}
+
+function appWindows() {
+  const list = [];
+  if (mainWindow && !mainWindow.isDestroyed()) list.push(mainWindow);
+  if (secondWindow && !secondWindow.isDestroyed()) list.push(secondWindow);
+  return list;
+}
+
+function broadcast(channel, value) {
+  for (const win of appWindows()) {
+    try {
+      win.webContents.send(channel, value);
+    } catch (error) {
+      // Ignore send errors.
+    }
+  }
+}
+
+function windowFromSender(event) {
+  const sender = event && event.sender;
+  if (sender && mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents) return mainWindow;
+  if (sender && secondWindow && !secondWindow.isDestroyed() && sender === secondWindow.webContents) return secondWindow;
+  return mainWindow;
+}
+
+function broadcastMultiMode() {
+  broadcast('multi-window', { enabled: Boolean(secondWindow && !secondWindow.isDestroyed()) });
+}
+
+function sendSharedState(win) {
+  if (!win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  for (const [name, enabled] of Object.entries(reactions)) {
+    wc.send('reaction', { name, enabled });
+  }
+  wc.send('idle-state', isIdle);
+  wc.send('tired-state', isTired);
+  wc.send('fullscreen', fullscreenActive);
+  wc.send('scale-changed', uiScale);
+  wc.send('multi-window', { enabled: Boolean(secondWindow && !secondWindow.isDestroyed()) });
+}
+
+function claimSpeaker(win) {
+  if (!win || win.isDestroyed()) return false;
+  if (speakerWindow && speakerWindow !== win && !speakerWindow.isDestroyed()) return false;
+  speakerWindow = win;
+  if (speakerTimer) clearTimeout(speakerTimer);
+  speakerTimer = setTimeout(() => {
+    speakerWindow = null;
+    speakerTimer = null;
+  }, 45000);
+  return true;
+}
+
+function releaseSpeaker(win) {
+  if (!win || speakerWindow !== win) return;
+  speakerWindow = null;
+  if (speakerTimer) {
+    clearTimeout(speakerTimer);
+    speakerTimer = null;
   }
 }
 
@@ -408,15 +478,15 @@ function setReaction(name, enabled) {
   if (!(name in reactions)) return;
   reactions[name] = enabled;
   refreshTrayMenu();
-  send('reaction', { name, enabled });
+  broadcast('reaction', { name, enabled });
 
   if (name === 'sleep' && !enabled && isIdle) {
     isIdle = false;
-    send('idle-state', false);
+    broadcast('idle-state', false);
   }
   if (name === 'tired' && !enabled && isTired) {
     isTired = false;
-    send('tired-state', false);
+    broadcast('tired-state', false);
   }
   if (!reactions.tired) {
     cpuHighCount = 0;
@@ -436,7 +506,7 @@ function startIdleWatch() {
     const idle = reactions.sleep && powerMonitor.getSystemIdleTime() >= IDLE_SECONDS;
     if (idle !== isIdle) {
       isIdle = idle;
-      send('idle-state', isIdle);
+      broadcast('idle-state', isIdle);
     }
   }, POLL_MS);
 }
@@ -479,7 +549,7 @@ function startCpuWatch() {
 
     if (next !== isTired) {
       isTired = next;
-      send('tired-state', isTired);
+      broadcast('tired-state', isTired);
     }
   }, POLL_MS);
 }
@@ -537,13 +607,7 @@ function createWindow() {
   });
 
   mainWindow.webContents.on('did-finish-load', () => {
-    for (const [name, enabled] of Object.entries(reactions)) {
-      send('reaction', { name, enabled });
-    }
-    send('idle-state', isIdle);
-    send('tired-state', isTired);
-    send('fullscreen', fullscreenActive);
-    send('scale-changed', uiScale);
+    sendSharedState(mainWindow);
     if (currentAlarmRing) send('alarm-ring', currentAlarmRing);
   });
 
@@ -594,6 +658,137 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function secondWindowUrl() {
+  const settings = loadSettings();
+  return `${APP_SCHEME}://bundle/index.html?perf=${encodeURIComponent(settings.perfMode)}&secondary=1`;
+}
+
+function createSecondWindow() {
+  if (secondWindow && !secondWindow.isDestroyed()) return;
+  const settings = loadSettings();
+  const size = viewSize(uiScale);
+  const characters = listCharacters();
+  let secondId = settings.secondCharacter || 'default';
+  if (secondId !== 'default' && !characters.some((item) => item.id === secondId)) secondId = 'default';
+  const area = screen.getPrimaryDisplay().workArea;
+  const mainBounds = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+  const place = dualWindows.placeSecondWindow({ workArea: area, mainBounds, width: size.width, height: size.height });
+  secondWindow = new BrowserWindow({
+    width: size.width,
+    height: size.height,
+    x: place.x,
+    y: place.y,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  secondWindowCharacterId = secondId;
+  secondWindow.setAlwaysOnTop(true, 'screen-saver');
+  secondWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  secondWindow.setIgnoreMouseEvents(true, { forward: true });
+  secondWindow.loadURL(secondWindowUrl());
+  secondWindow.once('ready-to-show', () => {
+    if (secondWindow && !secondWindow.isDestroyed()) secondWindow.showInactive();
+  });
+  secondWindow.webContents.on('did-finish-load', () => {
+    sendSharedState(secondWindow);
+  });
+  secondWindow.on('closed', () => {
+    if (speakerWindow === secondWindow) releaseSpeaker(secondWindow);
+    secondWindow = null;
+    secondWindowCharacterId = '';
+    broadcastMultiMode();
+  });
+  broadcastMultiMode();
+}
+
+function destroySecondWindow() {
+  if (secondWindow && !secondWindow.isDestroyed()) {
+    const win = secondWindow;
+    secondWindow = null;
+    secondWindowCharacterId = '';
+    if (speakerWindow === win) releaseSpeaker(win);
+    try {
+      win.destroy();
+    } catch (error) {
+      // Ignore.
+    }
+  }
+  broadcastMultiMode();
+}
+
+function syncSecondWindow() {
+  const settings = loadSettings();
+  const enabled = settings.secondCharacterEnabled === true;
+  if (!enabled) {
+    if (secondWindow && !secondWindow.isDestroyed()) destroySecondWindow();
+    else broadcastMultiMode();
+    return;
+  }
+  let secondId = settings.secondCharacter || 'default';
+  if (secondId !== 'default' && !listCharacters().some((item) => item.id === secondId)) secondId = 'default';
+  if (!secondWindow || secondWindow.isDestroyed()) {
+    createSecondWindow();
+    return;
+  }
+  if (secondWindowCharacterId !== secondId) {
+    secondWindowCharacterId = secondId;
+    try {
+      secondWindow.webContents.send('load-character', characterUrl(secondId));
+    } catch (error) {
+      // Ignore.
+    }
+  }
+}
+
+function dropSecondToTaskbar() {
+  if (!secondWindow || secondWindow.isDestroyed()) return;
+  if (secondDropTimer) {
+    clearInterval(secondDropTimer);
+    secondDropTimer = null;
+  }
+  if (secondWalkTimer) {
+    clearInterval(secondWalkTimer);
+    secondWalkTimer = null;
+  }
+  const startBounds = secondWindow.getBounds();
+  const area = screen.getDisplayMatching(startBounds).workArea;
+  const targetY = sitMath.dropTargetY(area, startBounds.height);
+  if (startBounds.y >= targetY - 2) return;
+  const distance = targetY - startBounds.y;
+  const duration = Math.max(160, Math.min(450, Math.sqrt(distance) * 18));
+  const startTime = Date.now();
+  secondDropTimer = setInterval(() => {
+    if (!secondWindow || secondWindow.isDestroyed()) {
+      clearInterval(secondDropTimer);
+      secondDropTimer = null;
+      return;
+    }
+    const progress = Math.min(1, (Date.now() - startTime) / duration);
+    const y = Math.round(startBounds.y + distance * progress * progress);
+    const bounds = secondWindow.getBounds();
+    secondWindow.setBounds({ x: bounds.x, y, width: bounds.width, height: bounds.height });
+    if (progress >= 1) {
+      clearInterval(secondDropTimer);
+      secondDropTimer = null;
+    }
+  }, 16);
 }
 
 function createWelcomeWindow() {
@@ -815,7 +1010,9 @@ async function handleWindowDrop() {
   dropToTaskbar();
 }
 
-function sendPointerFromCursor(bounds, cursor) {
+function sendPointerToWindow(win, cursor) {
+  if (!win || win.isDestroyed()) return;
+  const bounds = win.getBounds();
   const viewWidth = Math.round(VIEW_WIDTH * uiScale);
   const viewHeight = Math.round(VIEW_HEIGHT * uiScale);
   const left = bounds.x + bounds.width - viewWidth;
@@ -824,9 +1021,9 @@ function sendPointerFromCursor(bounds, cursor) {
   nx = Math.max(-1, Math.min(1, nx));
   ny = Math.max(-1, Math.min(1, ny));
   const key = `${nx.toFixed(2)},${ny.toFixed(2)}`;
-  if (key !== lastCursorSent) {
-    lastCursorSent = key;
-    send('global-pointer', { x: nx, y: ny });
+  if (key !== lastCursorSentByWindow.get(win.id)) {
+    lastCursorSentByWindow.set(win.id, key);
+    win.webContents.send('global-pointer', { x: nx, y: ny });
   }
 }
 
@@ -890,7 +1087,7 @@ function mousePlayTick() {
     }
     const nextBounds = { x: step.x, y: step.y, width: bounds.width, height: bounds.height };
     mainWindow.setBounds(nextBounds);
-    sendPointerFromCursor(nextBounds, cursor);
+    sendPointerToWindow(mainWindow, cursor);
   } catch (error) {
     stopMousePlay('stop');
   }
@@ -919,27 +1116,41 @@ function startMousePlay() {
   return { ok: true };
 }
 
-function startDrag() {
+function startDrag(targetWin) {
+  const win = targetWin && !targetWin.isDestroyed() ? targetWin : mainWindow;
   stopDrag();
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mousePlay) stopMousePlay('stop');
-  sitDropSeq++;
-  stopDropAnimation();
-  stopWalkAnimation();
-  if (sitTarget) detachSit();
-  if (process.platform === 'win32' && loadSettings().sitOnWindows) prewarmSitter();
+  if (!win || win.isDestroyed()) return;
+  const isPrimary = win === mainWindow;
+  if (isPrimary) {
+    if (mousePlay) stopMousePlay('stop');
+    sitDropSeq++;
+    stopDropAnimation();
+    stopWalkAnimation();
+    if (sitTarget) detachSit();
+    if (process.platform === 'win32' && loadSettings().sitOnWindows) prewarmSitter();
+  } else {
+    if (secondDropTimer) {
+      clearInterval(secondDropTimer);
+      secondDropTimer = null;
+    }
+    if (secondWalkTimer) {
+      clearInterval(secondWalkTimer);
+      secondWalkTimer = null;
+    }
+  }
 
   const startCursor = screen.getCursorScreenPoint();
-  const [startX, startY] = mainWindow.getPosition();
+  const [startX, startY] = win.getPosition();
 
   dragState = {
+    win,
     timer: setInterval(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
+      if (!dragState || dragState.win !== win || win.isDestroyed()) {
         stopDrag();
         return;
       }
       const cursor = screen.getCursorScreenPoint();
-      mainWindow.setPosition(
+      win.setPosition(
         Math.round(startX + cursor.x - startCursor.x),
         Math.round(startY + cursor.y - startCursor.y)
       );
@@ -1083,6 +1294,8 @@ function loadSettings() {
     sitOnWindows: stored.sitOnWindows !== false,
     mousePlay: stored.mousePlay !== false,
     danceToMusic: stored.danceToMusic !== false,
+    secondCharacterEnabled: stored.secondCharacterEnabled === true,
+    secondCharacter: typeof stored.secondCharacter === 'string' ? stored.secondCharacter : '',
     perfMode: normalizePerfMode(stored.perfMode),
     memoryEnabled: stored.memoryEnabled !== false,
     proactiveEnabled: stored.proactiveEnabled === true,
@@ -1178,11 +1391,12 @@ function applyWindowScale(scale) {
   const size = viewSize(uiScale);
   const width = size.width + (chatPanelOpen ? PANEL_WIDTH : 0);
   const height = size.height;
+  resizeSecondWindow(size);
   if (sitTarget) {
     const next = sitMath.sitBounds({ x: Math.round(rightEdge - width), y: Math.round(bottomEdge - height), width, height }, size.width, sitTarget.rect);
     if (next) {
       mainWindow.setBounds(next);
-      send('scale-changed', uiScale);
+      broadcast('scale-changed', uiScale);
       return;
     }
   }
@@ -1197,7 +1411,15 @@ function applyWindowScale(scale) {
   if (y + height > area.y + area.height) y = area.y + area.height - height;
 
   mainWindow.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
-  send('scale-changed', uiScale);
+  broadcast('scale-changed', uiScale);
+}
+
+function resizeSecondWindow(size) {
+  if (!secondWindow || secondWindow.isDestroyed()) return;
+  const sb = secondWindow.getBounds();
+  const area = screen.getDisplayMatching(sb).workArea;
+  const next = dualWindows.resizeKeepBottom(sb, size.width, size.height, area);
+  secondWindow.setBounds(next);
 }
 
 function buildEndpoint(baseUrl) {
@@ -1352,7 +1574,7 @@ function startFullscreenWatch() {
         const next = output === '1';
         if (next !== fullscreenActive) {
           fullscreenActive = next;
-          send('fullscreen', fullscreenActive);
+          broadcast('fullscreen', fullscreenActive);
         }
       })
       .catch(() => {
@@ -1689,6 +1911,8 @@ ipcMain.handle('settings:save', (event, payload) => {
   const sitOnWindows = payload && typeof payload.sitOnWindows === 'boolean' ? payload.sitOnWindows : current.sitOnWindows;
   const mousePlayEnabled = payload && typeof payload.mousePlay === 'boolean' ? payload.mousePlay : current.mousePlay;
   const danceToMusicEnabled = payload && typeof payload.danceToMusic === 'boolean' ? payload.danceToMusic : current.danceToMusic;
+  const secondCharacterEnabled = payload && typeof payload.secondCharacterEnabled === 'boolean' ? payload.secondCharacterEnabled : current.secondCharacterEnabled === true;
+  const secondCharacter = payload && typeof payload.secondCharacter === 'string' && payload.secondCharacter ? payload.secondCharacter : current.secondCharacter;
   const perfMode = payload && payload.perfMode !== undefined ? normalizePerfMode(payload.perfMode) : current.perfMode;
   const memoryEnabled = payload && typeof payload.memoryEnabled === 'boolean' ? payload.memoryEnabled : current.memoryEnabled;
   const proactiveEnabled = payload && typeof payload.proactiveEnabled === 'boolean' ? payload.proactiveEnabled : current.proactiveEnabled;
@@ -1722,6 +1946,8 @@ ipcMain.handle('settings:save', (event, payload) => {
       sitOnWindows,
       mousePlay: mousePlayEnabled,
       danceToMusic: danceToMusicEnabled,
+      secondCharacterEnabled,
+      secondCharacter,
       perfMode,
       memoryEnabled,
       proactiveEnabled,
@@ -1743,13 +1969,17 @@ ipcMain.handle('settings:save', (event, payload) => {
       setTimeout(prewarmSitter, 400);
     }
     if (!mousePlayEnabled && mousePlay) stopMousePlay('stop');
-    if (perfMode !== current.perfMode && mainWindow && !mainWindow.isDestroyed()) {
+    if (perfMode !== current.perfMode) {
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${encodeURIComponent(perfMode)}`);
         }
+        if (secondWindow && !secondWindow.isDestroyed()) {
+          secondWindow.loadURL(`${APP_SCHEME}://bundle/index.html?perf=${encodeURIComponent(perfMode)}&secondary=1`);
+        }
       }, 250);
     }
+    syncSecondWindow();
     return { ok: true, hasKey: hasSavedKey(provider), keyStatus: keyStatus() };
   } catch (error) {
     return { ok: false, error: error.message || 'Could not save settings.' };
@@ -1821,10 +2051,11 @@ function characterUrl(id) {
 
 ipcMain.handle('characters:list', () => {
   const settings = loadSettings();
+  const characters = listCharacters();
   let active = settings.activeCharacter;
   let url = './assets/character.vrm';
   if (active && active !== 'default') {
-    const exists = listCharacters().some((item) => item.id === active);
+    const exists = characters.some((item) => item.id === active);
     if (exists) {
       url = characterUrl(active);
     } else {
@@ -1834,16 +2065,53 @@ ipcMain.handle('characters:list', () => {
     active = 'legacy';
     url = './user-character.vrm';
   }
-  return { characters: listCharacters(), active, url };
+  let secondActive = settings.secondCharacter || 'default';
+  if (secondActive !== 'default' && !characters.some((item) => item.id === secondActive)) secondActive = 'default';
+  return {
+    characters,
+    active,
+    url,
+    secondEnabled: settings.secondCharacterEnabled === true,
+    secondActive,
+    secondUrl: characterUrl(secondActive)
+  };
 });
 
-ipcMain.handle('characters:select', (event, id) => {
+ipcMain.handle('characters:select', (event, id, role) => {
   if (!isTrustedSender(event)) return { ok: false };
   const valid = typeof id === 'string' && listCharacters().some((item) => item.id === id);
   if (!valid) return { ok: false };
   const settings = loadSettings();
+  if (role === 'second') {
+    persistSettings({ ...settings, secondCharacter: id });
+    if (secondWindow && !secondWindow.isDestroyed()) {
+      secondWindowCharacterId = id;
+      try {
+        secondWindow.webContents.send('load-character', characterUrl(id));
+      } catch (error) {
+        // Ignore.
+      }
+    }
+    return { ok: true, url: characterUrl(id) };
+  }
   persistSettings({ ...settings, activeCharacter: id, vrmPath: '' });
   return { ok: true, url: characterUrl(id) };
+});
+
+ipcMain.handle('characters:second', (event, payload) => {
+  if (!isTrustedSender(event)) return { ok: false };
+  const current = loadSettings();
+  const enabled = payload && typeof payload.enabled === 'boolean' ? payload.enabled : current.secondCharacterEnabled === true;
+  let id = payload && typeof payload.id === 'string' && payload.id ? payload.id : current.secondCharacter;
+  if (!id || (id !== 'default' && !listCharacters().some((item) => item.id === id))) id = 'default';
+  persistSettings({ ...current, secondCharacterEnabled: enabled, secondCharacter: id });
+  syncSecondWindow();
+  return {
+    ok: true,
+    enabled,
+    active: id,
+    url: characterUrl(id)
+  };
 });
 
 ipcMain.handle('welcome:finish', (_event, payload) => {
@@ -2188,21 +2456,69 @@ ipcMain.on('chat:stop', () => {
   }
 });
 
-ipcMain.on('set-ignore', (_event, ignore) => {
+ipcMain.on('set-ignore', (event, ignore) => {
+  const win = windowFromSender(event);
+  if (!win || win.isDestroyed()) return;
   let value = Boolean(ignore);
-  if (mousePlay) value = true;
-  if (value === mouseIgnored) return;
-  mouseIgnored = value;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setIgnoreMouseEvents(value, { forward: true });
+  if (mousePlay && win === mainWindow) value = true;
+  if (win === mainWindow) {
+    if (value === mouseIgnored) return;
+    mouseIgnored = value;
+  }
+  try {
+    win.setIgnoreMouseEvents(value, { forward: true });
+  } catch (error) {
+    // Ignore.
   }
 });
 
-ipcMain.on('drag:start', () => startDrag());
+ipcMain.on('drag:start', (event) => startDrag(windowFromSender(event)));
 ipcMain.on('drag:end', () => stopDrag());
+
+ipcMain.on('speak:claim', (event) => {
+  let granted = false;
+  try {
+    const win = windowFromSender(event);
+    granted = Boolean(win) && isTrustedSender(event) && claimSpeaker(win);
+  } catch (error) {
+    granted = false;
+  }
+  event.returnValue = granted;
+});
+
+ipcMain.on('speak:release', (event) => {
+  try {
+    releaseSpeaker(windowFromSender(event));
+  } catch (error) {
+    // Ignore.
+  }
+});
+
+ipcMain.handle('system:usage', () => {
+  try {
+    const metrics = app.getAppMetrics();
+    let cpu = 0;
+    let memoryKB = 0;
+    for (const item of metrics) {
+      const percent = item && item.cpu && Number.isFinite(item.cpu.percentCPUUsage) ? item.cpu.percentCPUUsage : 0;
+      const memory = item && item.memory && Number.isFinite(item.memory.workingSetSize) ? item.memory.workingSetSize : 0;
+      cpu += Math.max(0, percent);
+      memoryKB += Math.max(0, memory);
+    }
+    return {
+      ok: true,
+      cpu: Math.round(cpu * 10) / 10,
+      memoryMB: Math.round(memoryKB / 1024),
+      processes: metrics.length
+    };
+  } catch (error) {
+    return { ok: false, cpu: 0, memoryMB: 0, processes: 0 };
+  }
+});
 
 ipcMain.handle('mouse-play:start', (event) => {
   if (!isTrustedSender(event)) return { ok: false };
+  if (windowFromSender(event) !== mainWindow) return { ok: false, reason: 'busy' };
   return startMousePlay();
 });
 
@@ -2244,7 +2560,8 @@ ipcMain.handle('alarm:snooze', (event, id) => {
   return { ok: true };
 });
 
-ipcMain.on('window:hide', () => {
+ipcMain.on('window:hide', (event) => {
+  if (windowFromSender(event) !== mainWindow) return;
   if (mousePlay) stopMousePlay('stop');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
 });
@@ -2253,48 +2570,72 @@ ipcMain.on('app:quit', () => quitWithBye());
 
 let walkTimer = null;
 
-ipcMain.on('alive:walk', (_event, payload) => {
-  if (!mainWindow || mainWindow.isDestroyed() || !payload) return;
-  if (walkTimer) {
-    clearInterval(walkTimer);
-    walkTimer = null;
+function walkWindow(win, payload) {
+  if (!win || win.isDestroyed() || !payload) return;
+  const isPrimary = win === mainWindow;
+  if (isPrimary) {
+    if (walkTimer) {
+      clearInterval(walkTimer);
+      walkTimer = null;
+    }
+  } else if (secondWalkTimer) {
+    clearInterval(secondWalkTimer);
+    secondWalkTimer = null;
   }
   const dx = Number(payload.dx) || 0;
   const duration = Math.max(800, Math.min(12000, Number(payload.duration) || 3000));
-  const startBounds = mainWindow.getBounds();
+  const startBounds = win.getBounds();
   const display = screen.getDisplayMatching(startBounds);
   const area = display.workArea;
-  const sitRange = sitTarget ? sitMath.walkRange(startBounds, viewSize(uiScale).width, sitTarget.rect) : null;
+  const sitRange = isPrimary && sitTarget ? sitMath.walkRange(startBounds, viewSize(uiScale).width, sitTarget.rect) : null;
   const minX = sitRange ? sitRange.minX : area.x;
   const maxX = sitRange ? sitRange.maxX : area.x + area.width - startBounds.width;
   const targetX = Math.max(minX, Math.min(maxX, Math.round(startBounds.x + dx)));
   if (targetX === startBounds.x) {
-    send('alive:walk-done');
+    try {
+      win.webContents.send('alive:walk-done');
+    } catch (error) {
+      // Ignore.
+    }
     return;
   }
   const startTime = Date.now();
-  walkTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      clearInterval(walkTimer);
-      walkTimer = null;
+  const timer = setInterval(() => {
+    if (!win || win.isDestroyed()) {
+      clearInterval(timer);
+      if (isPrimary) walkTimer = null;
+      else secondWalkTimer = null;
       return;
     }
     const progress = Math.min(1, (Date.now() - startTime) / duration);
     const x = Math.round(startBounds.x + (targetX - startBounds.x) * progress);
-    const bounds = mainWindow.getBounds();
-    mainWindow.setBounds({ x, y: bounds.y, width: bounds.width, height: bounds.height });
+    const bounds = win.getBounds();
+    win.setBounds({ x, y: bounds.y, width: bounds.width, height: bounds.height });
     if (progress >= 1) {
-      clearInterval(walkTimer);
-      walkTimer = null;
-      send('alive:walk-done');
+      clearInterval(timer);
+      if (isPrimary) walkTimer = null;
+      else secondWalkTimer = null;
+      try {
+        win.webContents.send('alive:walk-done');
+      } catch (error) {
+        // Ignore.
+      }
     }
   }, 16);
+  if (isPrimary) walkTimer = timer;
+  else secondWalkTimer = timer;
+}
+
+ipcMain.on('alive:walk', (event, payload) => {
+  walkWindow(windowFromSender(event), payload);
 });
 
 let dropTimer = null;
 
-ipcMain.on('window:drop', () => {
-  handleWindowDrop();
+ipcMain.on('window:drop', (event) => {
+  const win = windowFromSender(event);
+  if (win === secondWindow) dropSecondToTaskbar();
+  else handleWindowDrop();
 });
 
 ipcMain.handle('animations:list', () => {
@@ -2380,7 +2721,7 @@ function quitWithBye() {
 }
 
 let cursorTimer = null;
-let lastCursorSent = '';
+let lastCursorSentByWindow = new Map();
 
 let dailyTimer = null;
 let lastGreetingDate = '';
@@ -2431,11 +2772,11 @@ function startDailyWatch() {
 function startCursorWatch() {
   if (cursorTimer) return;
   cursorTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
     try {
-      const bounds = mainWindow.getBounds();
       const cursor = screen.getCursorScreenPoint();
-      sendPointerFromCursor(bounds, cursor);
+      for (const win of appWindows()) {
+        if (win.isVisible()) sendPointerToWindow(win, cursor);
+      }
     } catch (error) {
       // Ignore cursor errors.
     }
@@ -2504,6 +2845,7 @@ if (!gotLock) {
 
     createWindow();
     createTray();
+    setTimeout(syncSecondWindow, 900);
     setTimeout(startIdleWatch, 4000);
     setTimeout(startCpuWatch, 5000);
     setTimeout(startFullscreenWatch, 22000);
@@ -2530,20 +2872,20 @@ if (!gotLock) {
     }
 
     powerMonitor.on('lock-screen', () => {
-      sendPaused(true);
-      send('fullscreen', true);
+      broadcast('paused', true);
+      broadcast('fullscreen', true);
     });
     powerMonitor.on('unlock-screen', () => {
-      sendPaused(false);
-      send('fullscreen', fullscreenActive);
+      broadcast('paused', false);
+      broadcast('fullscreen', fullscreenActive);
     });
     powerMonitor.on('suspend', () => {
-      sendPaused(true);
-      send('fullscreen', true);
+      broadcast('paused', true);
+      broadcast('fullscreen', true);
     });
     powerMonitor.on('resume', () => {
-      sendPaused(false);
-      send('fullscreen', fullscreenActive);
+      broadcast('paused', false);
+      broadcast('fullscreen', fullscreenActive);
     });
   });
 
@@ -2552,11 +2894,14 @@ if (!gotLock) {
     stopMousePlay('stop');
     sitTarget = null;
     if (sitter) sitter.stop();
+    if (speakerTimer) clearTimeout(speakerTimer);
     for (const handle of activeTimers) clearTimeout(handle);
     activeTimers.clear();
     if (fullscreenTimer) clearInterval(fullscreenTimer);
     if (cursorTimer) clearInterval(cursorTimer);
     if (walkTimer) clearInterval(walkTimer);
+    if (secondWalkTimer) clearInterval(secondWalkTimer);
+    if (secondDropTimer) clearInterval(secondDropTimer);
     if (dropTimer) clearInterval(dropTimer);
     if (dailyTimer) clearInterval(dailyTimer);
     if (alarmTimer) clearInterval(alarmTimer);

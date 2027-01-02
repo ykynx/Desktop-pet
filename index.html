@@ -264,6 +264,10 @@
     .char-list button.active {
       background: #3a6df0;
     }
+    #secondCharactersList {
+      flex: 0 1 auto;
+      max-height: 140px;
+    }
     #toast {
       position: fixed;
       right: 0;
@@ -618,6 +622,7 @@
           <option value="high">High Performance</option>
         </select>
       </label>
+      <div id="usageStatus" class="hint">CPU: - · RAM: -</div>
       <label class="row-label">
         <input id="memoryEnabled" type="checkbox" checked />
         Remember things about me
@@ -663,6 +668,12 @@
         <button id="charactersClose" type="button">Close</button>
       </header>
       <div id="charactersList" class="char-list"></div>
+      <label class="row-label">
+        <input id="secondCharacterEnabled" type="checkbox" />
+        Show second character (own window)
+      </label>
+      <div class="hint">Second character:</div>
+      <div id="secondCharactersList" class="char-list"></div>
       <button id="charactersAdd" type="button">Add .vrm file</button>
       <div class="hint">Place .vrm files in the assets/characters folder to include them with the app.</div>
     </div>

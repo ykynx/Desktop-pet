@@ -34,6 +34,8 @@ jobs:
           node scripts/test-mouse-play.mjs
           node scripts/test-alarms.mjs
           node scripts/test-beat.mjs
+          node scripts/test-frames.mjs
+          node scripts/test-dual.mjs
 
       - name: Screenshot VRMA animations
         continue-on-error: true

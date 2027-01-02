@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { resolveTouchZone, nearestHandId, createStrokeState, updateStroke, cooldownReady, ZONE_COOLDOWNS } from './lib/zones.js';
 import { createBeatState, resetBeatState, updateBeat, bassEnergy, tempoFromBpm, danceSpeedScale } from './lib/beat.js';
+import { fpsFor } from './lib/frames.js';
 
 const api = window.companion;
 const canvas = document.getElementById('stage');
@@ -81,6 +82,9 @@ const charactersView = document.getElementById('charactersView');
 const charactersListEl = document.getElementById('charactersList');
 const charactersAddButton = document.getElementById('charactersAdd');
 const charactersCloseButton = document.getElementById('charactersClose');
+const secondCharacterEnabledEl = document.getElementById('secondCharacterEnabled');
+const secondCharactersListEl = document.getElementById('secondCharactersList');
+const usageStatusEl = document.getElementById('usageStatus');
 const buttonMenuEl = document.getElementById('buttonMenu');
 const menuVolumeRow = document.getElementById('menuVolumeRow');
 const menuTimerRow = document.getElementById('menuTimerRow');
@@ -132,6 +136,8 @@ const BASE_HEIGHT = 640;
 const ASPECT = BASE_WIDTH / BASE_HEIGHT;
 const bootPerfRaw = new URLSearchParams(window.location.search).get('perf') || 'balanced';
 const bootPerf = bootPerfRaw === 'low';
+const secondaryMode = new URLSearchParams(window.location.search).get('secondary') === '1';
+let multiWindowMode = secondaryMode;
 
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: !bootPerf, powerPreference: 'low-power' });
 renderer.setPixelRatio(1);
@@ -274,6 +280,7 @@ let walkDirValue = 0;
 let chatOpen = false;
 let sending = false;
 let talking = false;
+let currentUtterance = null;
 let mouthWeight = 0;
 let currentBotBubble = null;
 let language = 'ar';
@@ -306,6 +313,7 @@ let clipsLoaded = false;
 let clipsLoading = null;
 let perfLevel = ['low', 'balanced', 'high'].includes(bootPerfRaw) ? bootPerfRaw : 'balanced';
 let lastActiveAt = 0;
+let usageTimer = null;
 let mousePlayActive = false;
 let mousePlayUntil = 0;
 let mouseWalkWeight = 0;
@@ -352,6 +360,13 @@ function stopCurrentClip() {
     }
     currentClip = null;
     selfAudioQuietUntil = Math.max(selfAudioQuietUntil, performance.now() + SELF_AUDIO_TAIL_MS);
+    if (api && api.releaseSpeaker) {
+      try {
+        api.releaseSpeaker();
+      } catch (error) {
+        // Ignore.
+      }
+    }
   }
   clipMouthLevel = 0;
   hideSubtitle();
@@ -422,6 +437,18 @@ function playClipFile(entry) {
     return true;
   }
   stopCurrentClip();
+  if (api && api.claimSpeaker) {
+    let granted = false;
+    try {
+      granted = api.claimSpeaker() === true;
+    } catch (error) {
+      granted = false;
+    }
+    if (!granted) {
+      if (entry.text) showSubtitle(entry.text);
+      return true;
+    }
+  }
   try {
     const audio = new Audio(`./assets/voices/${encodeURIComponent(entry.file)}`);
     audio.volume = Math.min(1, Math.max(0, clipVolume));
@@ -601,9 +628,17 @@ function pickVoice(lang, preferredURI) {
 
 function speakWith(text, profile, lang, showMissing) {
   if (!('speechSynthesis' in window)) return false;
+  if (api && api.claimSpeaker) {
+    let granted = false;
+    try {
+      granted = api.claimSpeaker() === true;
+    } catch (error) {
+      granted = false;
+    }
+    if (!granted) return false;
+  }
   try {
     const synth = window.speechSynthesis;
-    synth.cancel();
     const utterance = new SpeechSynthesisUtterance(String(text).slice(0, 800));
     utterance.lang = lang === 'ar' ? 'ar-SA' : lang === 'fr' ? 'fr-FR' : 'en-US';
     utterance.volume = voiceVolume;
@@ -619,9 +654,32 @@ function speakWith(text, profile, lang, showMissing) {
         showToast(NO_VOICE_TEXT[language] || NO_VOICE_TEXT.en);
       }
     }
+    const releaseVoice = () => {
+      if (currentUtterance !== utterance) return;
+      currentUtterance = null;
+      if (api && api.releaseSpeaker) {
+        try {
+          api.releaseSpeaker();
+        } catch (error) {
+          // Ignore.
+        }
+      }
+    };
+    utterance.onend = releaseVoice;
+    utterance.onerror = releaseVoice;
+    currentUtterance = utterance;
+    synth.cancel();
     synth.speak(utterance);
     return true;
   } catch (error) {
+    currentUtterance = null;
+    if (api && api.releaseSpeaker) {
+      try {
+        api.releaseSpeaker();
+      } catch (releaseError) {
+        // Ignore.
+      }
+    }
     return false;
   }
 }
@@ -721,7 +779,7 @@ function addMessage(role, text) {
 }
 
 function ensurePanel() {
-  if (chatOpen) return;
+  if (secondaryMode || chatOpen) return;
   chatOpen = true;
   panelEl.classList.remove('hidden');
   api.setChatOpen(true);
@@ -729,12 +787,14 @@ function ensurePanel() {
 
 function showView(view) {
   ensurePanel();
+  stopUsagePoll();
   chatView.classList.add('hidden');
   settingsView.classList.add('hidden');
   gameView.classList.add('hidden');
   charactersView.classList.add('hidden');
   if (view === 'settings') {
     settingsView.classList.remove('hidden');
+    startUsagePoll();
   } else if (view === 'game') {
     gameView.classList.remove('hidden');
   } else if (view === 'characters') {
@@ -745,7 +805,38 @@ function showView(view) {
   }
 }
 
+function stopUsagePoll() {
+  if (usageTimer) {
+    clearInterval(usageTimer);
+    usageTimer = null;
+  }
+}
+
+async function refreshUsageStatus() {
+  if (!usageStatusEl || !api || !api.getUsage) return;
+  let data = null;
+  try {
+    data = await api.getUsage();
+  } catch (error) {
+    data = null;
+  }
+  if (!data || !data.ok) {
+    usageStatusEl.textContent = 'Usage: not available';
+    return;
+  }
+  const cpu = Number.isFinite(data.cpu) ? Math.round(data.cpu * 10) / 10 : 0;
+  const ram = Number.isFinite(data.memoryMB) ? data.memoryMB : 0;
+  usageStatusEl.textContent = `CPU: ${cpu}% · RAM: ${ram} MB`;
+}
+
+function startUsagePoll() {
+  stopUsagePoll();
+  refreshUsageStatus();
+  usageTimer = setInterval(refreshUsageStatus, 2500);
+}
+
 function openChat() {
+  if (secondaryMode) return;
   showView('chat');
 }
 
@@ -1081,7 +1172,7 @@ saveSettingsButton.addEventListener('click', async () => {
 });
 
 async function startAudioWatch() {
-  if (audioStream || audioStarting || !reactions.dance || !danceToMusicEnabled) return;
+  if (secondaryMode || audioStream || audioStarting || !reactions.dance || !danceToMusicEnabled) return;
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') return;
 
   audioStarting = true;
@@ -1138,7 +1229,7 @@ function stopAudioWatch() {
 }
 
 function ensureAudioWatch() {
-  if (!reactions.dance || !danceToMusicEnabled) return;
+  if (secondaryMode || !reactions.dance || !danceToMusicEnabled) return;
 
   if (audioStream) {
     if (audioContext && audioContext.state === 'suspended') audioContext.resume().catch(() => {});
@@ -2121,6 +2212,13 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeButtonMenu();
 });
 
+if (secondaryMode && buttonMenuEl) {
+  const secondaryHiddenActions = ['chat', 'mouse', 'game', 'screenshot', 'volume', 'media', 'timer', 'alarms', 'characters', 'settings', 'hide', 'exit'];
+  for (const btn of buttonMenuEl.querySelectorAll('button[data-action]')) {
+    if (secondaryHiddenActions.includes(btn.dataset.action)) btn.classList.add('hidden');
+  }
+}
+
 const RPS_TEXT = {
   ar: { rock: 'حجر', paper: 'ورق', scissors: 'مقص', you: 'أنت', me: 'أنا', win: 'فزت!', lose: 'فزت عليك!', draw: 'تعادل!' },
   fr: { rock: 'Pierre', paper: 'Feuille', scissors: 'Ciseaux', you: 'Toi', me: 'Moi', win: 'Tu gagnes !', lose: 'Je gagne !', draw: 'Égalité !' },
@@ -2160,12 +2258,15 @@ gameCloseButton.addEventListener('click', () => showView('chat'));
 
 async function refreshCharactersList() {
   charactersListEl.innerHTML = '';
-  let data = { characters: [], active: '', url: '' };
+  if (secondCharactersListEl) secondCharactersListEl.innerHTML = '';
+  let data = { characters: [], active: '', secondEnabled: false, secondActive: 'default' };
   try {
     data = await api.getCharacters();
   } catch (error) {
-    data = { characters: [], active: '', url: '' };
+    data = { characters: [], active: '', secondEnabled: false, secondActive: 'default' };
   }
+  if (secondCharacterEnabledEl) secondCharacterEnabledEl.checked = data.secondEnabled === true;
+  const secondActive = data.secondActive || 'default';
   for (const item of data.characters || []) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -2190,7 +2291,49 @@ async function refreshCharactersList() {
       }
     });
     charactersListEl.appendChild(button);
+
+    if (secondCharactersListEl) {
+      const secondButton = document.createElement('button');
+      secondButton.type = 'button';
+      secondButton.textContent = item.name;
+      if (item.id === secondActive) secondButton.classList.add('active');
+      secondButton.addEventListener('click', async () => {
+        let result = null;
+        try {
+          result = await api.selectCharacter(item.id, 'second');
+        } catch (error) {
+          result = null;
+        }
+        if (result && result.ok) {
+          for (const other of secondCharactersListEl.querySelectorAll('button')) {
+            other.classList.remove('active');
+          }
+          secondButton.classList.add('active');
+          showToast(`Second character: ${item.name}`);
+        }
+      });
+      secondCharactersListEl.appendChild(secondButton);
+    }
   }
+}
+
+if (secondCharacterEnabledEl) {
+  secondCharacterEnabledEl.addEventListener('change', async () => {
+    if (!api || !api.setSecondCharacter) return;
+    let result = null;
+    try {
+      result = await api.setSecondCharacter({ enabled: secondCharacterEnabledEl.checked });
+    } catch (error) {
+      result = null;
+    }
+    if (!result || !result.ok) {
+      showToast('Could not change the second character');
+      refreshCharactersList();
+      return;
+    }
+    showToast(result.enabled ? 'Second character on' : 'Second character off');
+    refreshCharactersList();
+  });
 }
 
 function openCharactersPanel() {
@@ -2417,6 +2560,29 @@ if (api && api.onWalkDone) {
   });
 }
 
+if (api && api.onStopSpeaking) {
+  api.onStopSpeaking(() => {
+    stopCurrentClip();
+    try {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    } catch (error) {
+      // Ignore.
+    }
+  });
+}
+
+if (api && api.onMultiWindow) {
+  api.onMultiWindow((payload) => {
+    multiWindowMode = Boolean(payload && payload.enabled) || secondaryMode;
+  });
+}
+
+if (api && api.onCharacterUrl) {
+  api.onCharacterUrl((url) => {
+    if (typeof url === 'string' && url) loadCharacter(url);
+  });
+}
+
 function requestMousePlay(manual) {
   if (!api || !api.mousePlay) return;
   if (!mousePlayEnabled) {
@@ -2533,9 +2699,14 @@ function startWithSettings(settings) {
     api.getCharacters()
       .then((data) => {
         if (data) {
-          activeCharacterId = data.active && data.active !== 'legacy' ? data.active : 'default';
+          if (secondaryMode) {
+            activeCharacterId = data.secondActive && data.secondActive !== 'legacy' ? data.secondActive : 'default';
+          } else {
+            activeCharacterId = data.active && data.active !== 'legacy' ? data.active : 'default';
+          }
         }
-        if (data && data.url) loadCharacter(data.url);
+        const characterUrl = secondaryMode ? data && data.secondUrl : data && data.url;
+        if (characterUrl) loadCharacter(characterUrl);
         else loadCharacter('./assets/character.vrm');
       })
       .catch(() => loadCharacter('./assets/character.vrm'));
@@ -2709,7 +2880,7 @@ function update(dt) {
   if (mousePlayActive && elapsed >= mousePlayUntil) mousePlayActive = false;
   const mouseWalking = mousePlayActive && !dragging && elapsed < mousePlayUntil;
   mouseWalkWeight += ((mouseWalking ? 1 : 0) - mouseWalkWeight) * Math.min(1, dt * (mouseWalking ? 10 : 6));
-  if (!mousePlayActive && mousePlayEnabled && elapsed >= nextMousePlayAt) {
+  if (!mousePlayActive && !secondaryMode && mousePlayEnabled && elapsed >= nextMousePlayAt) {
     nextMousePlayAt = elapsed + 75 + Math.random() * 120;
     const calmForPlay = !dragging && !menuOpen && !chatOpen && !alarmRinging && sleepWeight < 0.2 && danceWeight < 0.2 && waveWeight < 0.2 && sitAliveWeight < 0.2 && !currentClip;
     if (calmForPlay && vrm && api && api.mousePlay) requestMousePlay(false);
@@ -3110,8 +3281,8 @@ function animate(now) {
   }
 
   const idleSlow = !chatOpen && !dragging && !currentClip && !talking && waveWeight < 0.05 && danceWeight < 0.05 && elapsed - lastActiveAt > 5;
-  const idleFps = perfLevel === 'low' ? 12 : 15;
-  const activeFps = perfLevel === 'low' ? 20 : 30;
+  const idleFps = fpsFor({ perfLevel, twoUp: multiWindowMode, idle: true });
+  const activeFps = fpsFor({ perfLevel, twoUp: multiWindowMode, idle: false });
   const frameMs = 1000 / (idleSlow ? idleFps : activeFps);
   if (lastFrameTime && now - lastFrameTime < frameMs) return;
 
