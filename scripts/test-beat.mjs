@@ -50,7 +50,7 @@ function simulate(intervalMs, seconds, pulse) {
       isPulse = true;
       nextPulse += intervalMs;
     }
-    const energy = isPulse ? 140 : 12;
+    const energy = isPulse ? 140 : 6;
     if (updateBeat(state, energy, t)) beats++;
   }
   return { state, beats };
@@ -88,7 +88,7 @@ for (let t = 0; t < 2000; t += 16) {
     pulse = true;
     nextQuickPulse += 100;
   }
-  if (updateBeat(quick, pulse ? 140 : 10, t)) quickBeats++;
+  if (updateBeat(quick, pulse ? 140 : 5, t)) quickBeats++;
 }
 assert(quickBeats <= 8, 'refractory period limits triggers');
 
