@@ -9,6 +9,7 @@ const vrmaStore = require('./lib/vrma.js');
 const sitMath = require('./lib/sit-math.js');
 const { WindowSitter } = require('./lib/window-sitter.js');
 const mousePlayMath = require('./lib/mouse-play.js');
+const alarmStore = require('./lib/alarms.js');
 
 const APP_SCHEME = 'app';
 const IDLE_SECONDS = 120;
@@ -106,6 +107,10 @@ const MOUSE_PLAY_MAX_MS = 15000;
 const MOUSE_PLAY_SPEED = 320;
 const MOUSE_PLAY_TOLERANCE = 6;
 let mousePlay = null;
+let alarms = [];
+let alarmTimer = null;
+let currentAlarmRing = null;
+const pendingAlarmQueue = [];
 
 let uiScale = 1;
 let chatPanelOpen = false;
@@ -539,6 +544,7 @@ function createWindow() {
     send('tired-state', isTired);
     send('fullscreen', fullscreenActive);
     send('scale-changed', uiScale);
+    if (currentAlarmRing) send('alarm-ring', currentAlarmRing);
   });
 
   mainWindow.webContents.on('console-message', (...args) => {
@@ -945,6 +951,89 @@ function stopDrag() {
   if (!dragState) return;
   clearInterval(dragState.timer);
   dragState = null;
+}
+
+function alarmsFile() {
+  return path.join(app.getPath('userData'), 'alarms.json');
+}
+
+function publicAlarms() {
+  return alarms.map((alarm) => ({
+    id: alarm.id,
+    time: alarm.time,
+    label: alarm.label,
+    repeatDaily: alarm.repeatDaily === true,
+    enabled: alarm.enabled !== false,
+    snoozeUntil: alarm.snoozeUntil || 0,
+    nextAt: alarm.nextAt || 0
+  }));
+}
+
+function persistAlarms() {
+  try {
+    alarmStore.saveAlarms(alarmsFile(), alarms);
+  } catch (error) {
+    writeLog(`alarms save failed: ${error && error.message ? error.message : error}`);
+  }
+}
+
+function loadAlarmsFromDisk() {
+  alarms = alarmStore.loadAlarms(alarmsFile());
+  const now = Date.now();
+  for (const alarm of alarms) {
+    alarm.nextAt = alarmStore.computeNextAt(alarm, now);
+  }
+}
+
+function endAlarmRing(id, snoozed) {
+  if (!currentAlarmRing) return;
+  if (id && currentAlarmRing.id !== id) return;
+  const endedId = currentAlarmRing.id;
+  currentAlarmRing = null;
+  send('alarm-stop', { id: endedId, snoozed: Boolean(snoozed) });
+  setTimeout(ringNextAlarm, 400);
+}
+
+function ringNextAlarm() {
+  if (currentAlarmRing || !pendingAlarmQueue.length) return;
+  currentAlarmRing = pendingAlarmQueue.shift();
+  if (mousePlay) stopMousePlay('stop');
+  stopWalkAnimation();
+  stopDropAnimation();
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    try {
+      mainWindow.showInactive();
+    } catch (error) {
+      // Ignore.
+    }
+  }
+  send('alarm-ring', currentAlarmRing);
+  try {
+    if (Notification.isSupported()) {
+      new Notification({ title: 'Alarm', body: `${currentAlarmRing.time} ${currentAlarmRing.label}`.trim() }).show();
+    }
+  } catch (error) {
+    // Ignore notification errors.
+  }
+}
+
+function checkAlarms() {
+  if (!alarms.length) return;
+  const now = Date.now();
+  const due = alarmStore.dueAlarms(alarms, now);
+  if (!due.length) return;
+  for (const alarm of due) {
+    alarmStore.markFired(alarm, now);
+    pendingAlarmQueue.push({ id: alarm.id, time: alarm.time, label: alarm.label, repeatDaily: alarm.repeatDaily === true });
+  }
+  persistAlarms();
+  ringNextAlarm();
+}
+
+function startAlarmWatch() {
+  if (alarmTimer) return;
+  alarmTimer = setInterval(checkAlarms, 10000);
+  setTimeout(checkAlarms, 1200);
 }
 
 function settingsFile() {
@@ -2114,6 +2203,44 @@ ipcMain.handle('mouse-play:start', (event) => {
   return startMousePlay();
 });
 
+ipcMain.handle('alarms:list', (event) => {
+  if (!isTrustedSender(event)) return { ok: false, alarms: [] };
+  return { ok: true, alarms: publicAlarms(), ringing: currentAlarmRing ? { ...currentAlarmRing } : null };
+});
+
+ipcMain.handle('alarms:add', (event, payload) => {
+  if (!isTrustedSender(event)) return { ok: false, error: 'Untrusted sender.', alarms: publicAlarms() };
+  const result = alarmStore.addAlarm(alarms, payload || {}, Date.now());
+  if (!result.ok) return { ok: false, error: result.error, alarms: publicAlarms() };
+  persistAlarms();
+  return { ok: true, alarms: publicAlarms() };
+});
+
+ipcMain.handle('alarms:delete', (event, id) => {
+  if (!isTrustedSender(event)) return { ok: false, alarms: publicAlarms() };
+  if (typeof id !== 'string' || !alarmStore.removeAlarm(alarms, id)) return { ok: false, alarms: publicAlarms() };
+  persistAlarms();
+  return { ok: true, alarms: publicAlarms() };
+});
+
+ipcMain.handle('alarm:stop', (event, id) => {
+  if (!isTrustedSender(event)) return { ok: false };
+  endAlarmRing(typeof id === 'string' ? id : '', false);
+  return { ok: true };
+});
+
+ipcMain.handle('alarm:snooze', (event, id) => {
+  if (!isTrustedSender(event)) return { ok: false };
+  const alarmId = typeof id === 'string' ? id : '';
+  const alarm = alarmStore.findAlarm(alarms, alarmId);
+  if (alarm) {
+    alarmStore.snoozeAlarm(alarm, Date.now());
+    persistAlarms();
+  }
+  endAlarmRing(alarmId, true);
+  return { ok: true };
+});
+
 ipcMain.on('window:hide', () => {
   if (mousePlay) stopMousePlay('stop');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
@@ -2353,6 +2480,7 @@ if (!gotLock) {
     setupAutoUpdater();
     chatMemory = memoryStore.loadMemory(memoryFile());
     chatHistory = Array.isArray(chatMemory.history) ? chatMemory.history.slice(-16) : [];
+    loadAlarmsFromDisk();
 
     const startupSettings = loadSettings();
     uiScale = startupSettings.scale;
@@ -2378,6 +2506,7 @@ if (!gotLock) {
     setTimeout(startFullscreenWatch, 22000);
     setTimeout(startCursorWatch, 3000);
     setTimeout(startDailyWatch, 8000);
+    setTimeout(startAlarmWatch, 3000);
     setTimeout(prewarmSitter, SIT_PREWARM_DELAY);
     setTimeout(() => checkForUpdates(false), 12000);
     screen.on('display-metrics-changed', () => {
@@ -2427,6 +2556,7 @@ if (!gotLock) {
     if (walkTimer) clearInterval(walkTimer);
     if (dropTimer) clearInterval(dropTimer);
     if (dailyTimer) clearInterval(dailyTimer);
+    if (alarmTimer) clearInterval(alarmTimer);
   });
   app.on('window-all-closed', () => app.quit());
 }

@@ -1,5 +1,7 @@
 const noop = () => {};
 const on = () => noop;
+let alarmRingCallback = null;
+let alarmStopCallback = null;
 
 window.__companionTest = true;
 window.companion = {
@@ -43,6 +45,33 @@ window.companion = {
   mousePlay: async () => ({ ok: true }),
   onMousePlay: (callback) => {
     window.__mousePlayCallback = callback;
+  },
+  getAlarms: async () => ({ ok: true, alarms: [] }),
+  addAlarm: async (payload) => {
+    window.__addedAlarm = payload;
+    return { ok: true, alarms: [] };
+  },
+  deleteAlarm: async (id) => {
+    window.__deletedAlarm = id;
+    return { ok: true, alarms: [] };
+  },
+  alarmStop: async (id) => {
+    window.__alarmStopped = id;
+    if (alarmStopCallback) alarmStopCallback({ id, snoozed: false });
+    return { ok: true };
+  },
+  alarmSnooze: async (id) => {
+    window.__alarmSnoozed = id;
+    if (alarmStopCallback) alarmStopCallback({ id, snoozed: true });
+    return { ok: true };
+  },
+  onAlarmRing: (callback) => {
+    alarmRingCallback = callback;
+    window.__alarmRingCallback = callback;
+  },
+  onAlarmStop: (callback) => {
+    alarmStopCallback = callback;
+    window.__alarmStopCallback = callback;
   },
   onDailyMessage: on,
   onScale: on,

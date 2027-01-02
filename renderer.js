@@ -84,6 +84,17 @@ const menuVolumeRow = document.getElementById('menuVolumeRow');
 const menuTimerRow = document.getElementById('menuTimerRow');
 const menuTimerMinutesEl = document.getElementById('menuTimerMinutes');
 const menuTimerStart = document.getElementById('menuTimerStart');
+const menuAlarmRow = document.getElementById('menuAlarmRow');
+const menuAlarmTimeEl = document.getElementById('menuAlarmTime');
+const menuAlarmLabelEl = document.getElementById('menuAlarmLabel');
+const menuAlarmRepeatEl = document.getElementById('menuAlarmRepeat');
+const menuAlarmAddEl = document.getElementById('menuAlarmAdd');
+const menuAlarmListEl = document.getElementById('menuAlarmList');
+const alarmBannerEl = document.getElementById('alarmBanner');
+const alarmTimeLabelEl = document.getElementById('alarmTimeLabel');
+const alarmLabelEl = document.getElementById('alarmLabel');
+const alarmSnoozeBtn = document.getElementById('alarmSnoozeBtn');
+const alarmStopBtn = document.getElementById('alarmStopBtn');
 const toastEl = document.getElementById('toast');
 const toastTextEl = document.getElementById('toastText');
 
@@ -298,6 +309,9 @@ let mousePlayUntil = 0;
 let mouseWalkWeight = 0;
 let mousePlayEnabled = true;
 let nextMousePlayAt = 55 + Math.random() * 70;
+let alarmRinging = false;
+let alarmRingId = '';
+let alarmRingNextPulseAt = 0;
 let lastHoverCheck = 0;
 
 const DAILY_TEXT = {
@@ -1497,8 +1511,8 @@ function vrmaHasEvent(event) {
 }
 
 function vrmaIsBlocked() {
-  // Walking, dragging, sitting, sleeping, mouse play and touch reactions always take priority over a .vrma clip.
-  return dragging || mousePlayActive || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
+  // Walking, dragging, sitting, sleeping, mouse play, alarms and touch reactions always take priority over a .vrma clip.
+  return dragging || mousePlayActive || alarmRinging || elapsed < walkingUntil || Boolean(pendingWalk) || sitAliveWeight > 0.12 || sleepWeight > 0.12 || highFiveWeight > 0.1 || shyWeight > 0.1 || startleWeight > 0.1;
 }
 
 function vrmaIsCalm() {
@@ -1753,7 +1767,7 @@ window.addEventListener('mousemove', (event) => {
   pointerNdc.set(nx, ny);
 
   const element = document.elementFromPoint(event.clientX, event.clientY);
-  const overPanel = !!(element && element.closest && element.closest('#panel'));
+  const overPanel = !!(element && element.closest && element.closest('#panel, #buttonMenu, #alarmBanner'));
   if (overPanel) {
     if (!dragging) {
       overBody = false;
@@ -1798,7 +1812,7 @@ window.addEventListener('mouseleave', () => {
 
 window.addEventListener('mousedown', (event) => {
   if (event.button !== 0) return;
-  if (event.target && event.target.closest && event.target.closest('#panel')) return;
+  if (event.target && event.target.closest && event.target.closest('#panel, #buttonMenu, #alarmBanner')) return;
 
   ensureAudioWatch();
   cancelPendingClick();
@@ -1861,7 +1875,7 @@ window.addEventListener('blur', () => {
 
 window.addEventListener('contextmenu', (event) => {
   event.preventDefault();
-  if (event.target && event.target.closest && event.target.closest('#panel')) return;
+  if (event.target && event.target.closest && event.target.closest('#panel, #alarmBanner')) return;
   if (overBody && vrm) openButtonMenu(event.clientX, event.clientY);
   else closeButtonMenu();
 });
@@ -1881,6 +1895,7 @@ function openButtonMenu(x, y) {
   menuOpen = true;
   menuVolumeRow.classList.add('hidden');
   menuTimerRow.classList.add('hidden');
+  menuAlarmRow.classList.add('hidden');
   buttonMenuEl.classList.remove('hidden');
   setIgnore(false);
   const width = buttonMenuEl.offsetWidth || 250;
@@ -1901,6 +1916,7 @@ function closeButtonMenu() {
   buttonMenuEl.classList.add('hidden');
   menuVolumeRow.classList.add('hidden');
   menuTimerRow.classList.add('hidden');
+  menuAlarmRow.classList.add('hidden');
   updateHover();
 }
 
@@ -1912,9 +1928,77 @@ async function runMenuPcAction(action) {
   }
 }
 
+async function refreshMenuAlarms() {
+  if (!api || !api.getAlarms || !menuAlarmListEl) return;
+  let data = null;
+  try {
+    data = await api.getAlarms();
+  } catch (error) {
+    data = null;
+  }
+  const list = data && Array.isArray(data.alarms) ? data.alarms : [];
+  menuAlarmListEl.textContent = '';
+  if (!list.length) {
+    const empty = document.createElement('div');
+    empty.className = 'hint';
+    empty.textContent = 'No alarms yet.';
+    menuAlarmListEl.appendChild(empty);
+    return;
+  }
+  for (const alarm of list) {
+    if (!alarm || !alarm.id) continue;
+    const row = document.createElement('div');
+    row.className = 'menu-alarm-item';
+    const text = document.createElement('span');
+    const repeat = alarm.repeatDaily ? ' · Daily' : '';
+    text.textContent = `${alarm.time} · ${alarm.label}${repeat}`;
+    row.appendChild(text);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.dataset.deleteAlarm = alarm.id;
+    remove.textContent = 'Delete';
+    row.appendChild(remove);
+    menuAlarmListEl.appendChild(row);
+  }
+}
+
+if (menuAlarmAddEl) {
+  menuAlarmAddEl.addEventListener('click', async () => {
+    const time = menuAlarmTimeEl.value;
+    const label = menuAlarmLabelEl.value.trim() || 'Alarm';
+    const repeatDaily = menuAlarmRepeatEl.checked;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      showToast('Choose an alarm time');
+      return;
+    }
+    if (!api || !api.addAlarm) return;
+    let result = null;
+    try {
+      result = await api.addAlarm({ time, label, repeatDaily });
+    } catch (error) {
+      result = null;
+    }
+    if (!result || !result.ok) {
+      showToast((result && result.error) || 'Could not save the alarm');
+      return;
+    }
+    menuAlarmLabelEl.value = '';
+    showToast(`Alarm set for ${time}`);
+    await refreshMenuAlarms();
+  });
+}
+
 buttonMenuEl.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
+
+  if (button.dataset.deleteAlarm) {
+    const id = button.dataset.deleteAlarm;
+    if (api && api.deleteAlarm) {
+      api.deleteAlarm(id).then(() => refreshMenuAlarms()).catch(() => {});
+    }
+    return;
+  }
 
   if (button.dataset.volume) {
     const direction = button.dataset.volume;
@@ -1934,12 +2018,21 @@ buttonMenuEl.addEventListener('click', (event) => {
 
   if (action === 'volume') {
     menuTimerRow.classList.add('hidden');
+    menuAlarmRow.classList.add('hidden');
     menuVolumeRow.classList.toggle('hidden');
     return;
   }
   if (action === 'timer') {
     menuVolumeRow.classList.add('hidden');
+    menuAlarmRow.classList.add('hidden');
     menuTimerRow.classList.toggle('hidden');
+    return;
+  }
+  if (action === 'alarms') {
+    menuVolumeRow.classList.add('hidden');
+    menuTimerRow.classList.add('hidden');
+    menuAlarmRow.classList.toggle('hidden');
+    if (!menuAlarmRow.classList.contains('hidden')) refreshMenuAlarms();
     return;
   }
 
@@ -2189,6 +2282,62 @@ if (api && api.onTimerDone) {
   api.onTimerDone(() => {
     waveUntil = elapsed + 1.7;
     playEventClip(['timer', 'done'], 'timer-done', 500);
+  });
+}
+
+function showAlarmBanner(payload) {
+  if (!alarmBannerEl) return;
+  alarmTimeLabelEl.textContent = payload && payload.time ? payload.time : '';
+  alarmLabelEl.textContent = payload && payload.label ? payload.label : 'Alarm';
+  alarmBannerEl.classList.remove('hidden');
+}
+
+function hideAlarmBanner() {
+  if (!alarmBannerEl) return;
+  alarmBannerEl.classList.add('hidden');
+}
+
+function requestAlarmAction(kind) {
+  if (!alarmRingId || !api) return;
+  const fn = kind === 'snooze' ? api.alarmSnooze : api.alarmStop;
+  if (!fn) return;
+  try {
+    const result = fn(alarmRingId);
+    if (result && typeof result.then === 'function') result.catch(() => {});
+  } catch (error) {
+    // Ignore.
+  }
+}
+
+if (alarmStopBtn) {
+  alarmStopBtn.addEventListener('click', () => requestAlarmAction('stop'));
+}
+if (alarmSnoozeBtn) {
+  alarmSnoozeBtn.addEventListener('click', () => {
+    requestAlarmAction('snooze');
+    showToast('Snoozed for 5 minutes');
+  });
+}
+
+if (api && api.onAlarmRing) {
+  api.onAlarmRing((payload) => {
+    if (!payload || !payload.id) return;
+    alarmRinging = true;
+    alarmRingId = payload.id;
+    alarmRingNextPulseAt = elapsed;
+    showAlarmBanner(payload);
+    setIgnore(false);
+  });
+}
+
+if (api && api.onAlarmStop) {
+  api.onAlarmStop((payload) => {
+    if (payload && payload.id && alarmRingId && payload.id !== alarmRingId) return;
+    alarmRinging = false;
+    alarmRingId = '';
+    hideAlarmBanner();
+    stopCurrentClip();
+    updateHover();
   });
 }
 
@@ -2471,7 +2620,14 @@ function update(dt) {
   }
   prevDancing = musicPlaying;
 
-  const wantSleep = (reactions.sleep && idleActive && !musicPlaying) || elapsed < forcedSleepUntil;
+  if (alarmRinging && elapsed >= alarmRingNextPulseAt) {
+    alarmRingNextPulseAt = elapsed + 4.2;
+    waveUntil = elapsed + 2.4;
+    happyUntil = Math.max(happyUntil, elapsed + 1.5);
+    playEventClip(['wake', 'alarm', 'morning', 'timer', 'hello', 'wave', 'happy'], 'alarm-ring', 0);
+  }
+
+  const wantSleep = ((reactions.sleep && idleActive && !musicPlaying) || elapsed < forcedSleepUntil) && !alarmRinging;
   sleepWeight += ((wantSleep ? 1 : 0) - sleepWeight) * Math.min(1, dt * 2.2);
 
   const hour = new Date().getHours();
@@ -2479,7 +2635,7 @@ function update(dt) {
   const wantTired = reactions.tired && (tiredActive || nightNow) && sleepWeight < 0.6 && danceWeight < 0.5;
   tiredWeight += ((wantTired ? 1 : 0) - tiredWeight) * Math.min(1, dt * 2.5);
 
-  const waving = reactions.wave && elapsed < waveUntil;
+  const waving = (reactions.wave || alarmRinging) && elapsed < waveUntil;
   waveWeight += ((waving ? 1 : 0) - waveWeight) * Math.min(1, dt * (waving ? 12 : 5));
   const happyBoost = elapsed < happyUntil ? 0.6 : 0;
   happyWeight += ((waving ? 0.55 : 0) + happyBoost + danceWeight * 0.35 - happyWeight) * Math.min(1, dt * 6);
@@ -2496,7 +2652,7 @@ function update(dt) {
   mouseWalkWeight += ((mouseWalking ? 1 : 0) - mouseWalkWeight) * Math.min(1, dt * (mouseWalking ? 10 : 6));
   if (!mousePlayActive && mousePlayEnabled && elapsed >= nextMousePlayAt) {
     nextMousePlayAt = elapsed + 75 + Math.random() * 120;
-    const calmForPlay = !dragging && !menuOpen && !chatOpen && sleepWeight < 0.2 && danceWeight < 0.2 && waveWeight < 0.2 && sitAliveWeight < 0.2 && !currentClip;
+    const calmForPlay = !dragging && !menuOpen && !chatOpen && !alarmRinging && sleepWeight < 0.2 && danceWeight < 0.2 && waveWeight < 0.2 && sitAliveWeight < 0.2 && !currentClip;
     if (calmForPlay && vrm && api && api.mousePlay) requestMousePlay(false);
   }
 
@@ -2504,7 +2660,7 @@ function update(dt) {
   const mouthTarget = Math.max(ttsSpeaking ? 1 : 0, clipMouthLevel);
   mouthWeight += (mouthTarget - mouthWeight) * Math.min(1, dt * 14);
 
-  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && !mousePlayActive && elapsed >= walkingUntil && !pendingWalk;
+  const calmAlive = sleepWeight < 0.3 && danceWeight < 0.3 && waveWeight < 0.2 && gestureWeight < 0.5 && !dragging && !menuOpen && !chatOpen && !mousePlayActive && !alarmRinging && elapsed >= walkingUntil && !pendingWalk;
   if (elapsed >= nextAliveAt && calmAlive) {
     if (Math.random() < 0.55) {
       const dir = Math.random() < 0.5 ? -1 : 1;
@@ -2876,7 +3032,7 @@ function update(dt) {
 
   updateVrma(dt);
 
-  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || highFiveWeight > 0.05 || shyWeight > 0.05 || startleWeight > 0.05 || mousePlayActive || mouseWalkWeight > 0.05 || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
+  if (chatOpen || dragging || currentClip || talking || mouthWeight > 0.04 || danceWeight > 0.05 || waveWeight > 0.05 || walkWeight > 0.05 || gestureWeight > 0.05 || highFiveWeight > 0.05 || shyWeight > 0.05 || startleWeight > 0.05 || mousePlayActive || mouseWalkWeight > 0.05 || alarmRinging || vrmaBlend > 0.05 || (sleepWeight > 0.35 && sleepWeight < 0.7)) {
     lastActiveAt = elapsed;
   }
 
@@ -2951,6 +3107,8 @@ if (window.__companionTest) {
       waveUntil,
       mousePlayActive,
       mouseWalkWeight,
+      alarmRinging,
+      alarmRingId,
       panelHidden: panelEl.classList.contains('hidden')
     };
   };

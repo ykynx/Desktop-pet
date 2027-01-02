@@ -273,6 +273,46 @@ async function run() {
         `wave=${(reached.waveUntil - reached.elapsed).toFixed(2)}s happy=${(reached.happyUntil - reached.elapsed).toFixed(2)}s`
       );
     }
+
+    // Alarm: ring banner and wave, then snooze and stop buttons.
+    const hasAlarm = await win.webContents.executeJavaScript('typeof window.__alarmRingCallback === "function"');
+    check('alarm events are connected', hasAlarm === true);
+    if (hasAlarm) {
+      await win.webContents.executeJavaScript('window.__alarmRingCallback({ id: "a1", time: "07:00", label: "Wake up" }); true');
+      await sleep(350);
+      const ringing = await api();
+      const bannerShown = await win.webContents.executeJavaScript(
+        '!document.getElementById("alarmBanner").classList.contains("hidden") && document.getElementById("alarmLabel").textContent === "Wake up" && document.getElementById("alarmTimeLabel").textContent === "07:00"'
+      );
+      check(
+        'alarm ring shows the banner and waves',
+        ringing.alarmRinging === true && bannerShown === true && ringing.waveUntil > ringing.elapsed,
+        `ringing=${ringing.alarmRinging} banner=${bannerShown} wave=${(ringing.waveUntil - ringing.elapsed).toFixed(2)}s`
+      );
+      await win.webContents.executeJavaScript('document.getElementById("alarmSnoozeBtn").click(); true');
+      await sleep(250);
+      const snoozed = await api();
+      const snoozeCall = await win.webContents.executeJavaScript('window.__alarmSnoozed || ""');
+      const bannerHiddenAfterSnooze = await win.webContents.executeJavaScript('document.getElementById("alarmBanner").classList.contains("hidden")');
+      check('alarm snooze button snoozes and hides the banner', snoozed.alarmRinging === false && snoozeCall === 'a1' && bannerHiddenAfterSnooze === true, `snoozed=${snoozeCall}`);
+      await win.webContents.executeJavaScript('window.__alarmRingCallback({ id: "a2", time: "08:00", label: "Tea" }); true');
+      await sleep(250);
+      await win.webContents.executeJavaScript('document.getElementById("alarmStopBtn").click(); true');
+      await sleep(250);
+      const stopped = await api();
+      const stopCall = await win.webContents.executeJavaScript('window.__alarmStopped || ""');
+      check('alarm stop button stops the ring', stopped.alarmRinging === false && stopCall === 'a2', `stopped=${stopCall}`);
+      await win.webContents.executeJavaScript(
+        'document.getElementById("menuAlarmTime").value = "06:30"; document.getElementById("menuAlarmLabel").value = "Gym"; document.getElementById("menuAlarmRepeat").checked = true; document.getElementById("menuAlarmAdd").click(); true'
+      );
+      await sleep(250);
+      const added = await win.webContents.executeJavaScript('window.__addedAlarm || null');
+      check(
+        'alarm form sends time, label and repeat daily',
+        Boolean(added) && added.time === '06:30' && added.label === 'Gym' && added.repeatDaily === true,
+        JSON.stringify(added)
+      );
+    }
   } catch (error) {
     failed = true;
     const message = `CRASH ${error && error.message ? error.message : String(error)}`;

@@ -302,6 +302,111 @@
       font: 13px/1.4 system-ui, sans-serif;
       text-align: center;
     }
+    #menuAlarmRow {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 5px;
+    }
+    #menuAlarmRow input[type="time"], #menuAlarmRow input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+    }
+    #menuAlarmRow .alarm-repeat {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #ffd9bd;
+    }
+    #menuAlarmRow .alarm-repeat input {
+      width: auto;
+    }
+    .menu-alarm-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 110px;
+      overflow-y: auto;
+    }
+    .menu-alarm-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #ffe9d6;
+      background: #2b2118;
+      border-radius: 6px;
+      padding: 4px 6px;
+    }
+    .menu-alarm-item span {
+      flex: 1;
+      overflow-wrap: anywhere;
+    }
+    .menu-alarm-item button {
+      padding: 3px 6px;
+      font-size: 11px;
+      background: #5a3a22;
+      color: #ffe9d6;
+    }
+    #alarmBanner {
+      position: fixed;
+      right: 0;
+      top: 14px;
+      width: 420px;
+      z-index: 60;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+    }
+    #alarmBanner .alarm-card {
+      pointer-events: auto;
+      width: 86%;
+      box-sizing: border-box;
+      background: rgba(34, 22, 12, 0.96);
+      border: 1px solid #ff8a3d;
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      color: #fff3e6;
+      font: 13px/1.4 system-ui, sans-serif;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+    #alarmBanner .alarm-title {
+      font-weight: 700;
+      color: #ffb27d;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    #alarmBanner .alarm-time {
+      font-size: 16px;
+    }
+    #alarmBanner .alarm-label {
+      color: #ffe9d6;
+      overflow-wrap: anywhere;
+    }
+    #alarmBanner .alarm-buttons {
+      display: flex;
+      gap: 8px;
+    }
+    #alarmBanner .alarm-buttons button {
+      flex: 1;
+      padding: 7px 8px;
+      font-size: 13px;
+    }
+    #alarmStopBtn {
+      background: #5a3a22;
+      color: #ffe9d6;
+    }
+    #alarmStopBtn:hover {
+      background: #6e4829;
+    }
+    #alarmSnoozeBtn {
+      background: #ff8a3d;
+      color: #1a1208;
+    }
     /* Theme: premium dark with orange accents */
     #panel { background: rgba(18, 15, 12, 0.96); border-right: 1px solid #3b2c1e; }
     button { background: #ff8a3d; color: #1a1208; font-weight: 600; }
@@ -571,6 +676,7 @@
       <button data-action="volume" type="button">Volume</button>
       <button data-action="media" type="button">Play/Pause</button>
       <button data-action="timer" type="button">Timer</button>
+      <button data-action="alarms" type="button">Alarm</button>
       <button data-action="characters" type="button">Characters</button>
       <button data-action="settings" type="button">Settings</button>
       <button data-action="hide" type="button">Hide</button>
@@ -585,6 +691,29 @@
       <input id="menuTimerMinutes" type="number" min="1" max="1440" value="5" />
       <span>min</span>
       <button id="menuTimerStart" type="button">Start</button>
+    </div>
+    <div id="menuAlarmRow" class="menu-row hidden">
+      <input id="menuAlarmTime" type="time" value="07:00" />
+      <input id="menuAlarmLabel" type="text" maxlength="60" placeholder="Label (e.g. Wake up)" />
+      <label class="alarm-repeat">
+        <input id="menuAlarmRepeat" type="checkbox" checked />
+        Repeat daily
+      </label>
+      <button id="menuAlarmAdd" type="button">Add alarm</button>
+      <div id="menuAlarmList" class="menu-alarm-list"></div>
+    </div>
+  </div>
+  <div id="alarmBanner" class="hidden">
+    <div class="alarm-card">
+      <div class="alarm-title">
+        <span>Alarm</span>
+        <span id="alarmTimeLabel" class="alarm-time"></span>
+      </div>
+      <div id="alarmLabel" class="alarm-label"></div>
+      <div class="alarm-buttons">
+        <button id="alarmSnoozeBtn" type="button">Snooze 5 min</button>
+        <button id="alarmStopBtn" type="button">Stop</button>
+      </div>
     </div>
   </div>
 

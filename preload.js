@@ -43,5 +43,12 @@ contextBridge.exposeInMainWorld('companion', {
   pcConfirm: (id, ok) => ipcRenderer.invoke('pc:confirm-respond', id, ok),
   onPcMessage: (callback) => ipcRenderer.on('pc:message', (_event, text) => callback(text)),
   onPcConfirm: (callback) => ipcRenderer.on('pc:confirm', (_event, payload) => callback(payload)),
-  onTimerDone: (callback) => ipcRenderer.on('timer-done', (_event, info) => callback(info))
+  onTimerDone: (callback) => ipcRenderer.on('timer-done', (_event, info) => callback(info)),
+  getAlarms: () => ipcRenderer.invoke('alarms:list'),
+  addAlarm: (payload) => ipcRenderer.invoke('alarms:add', payload),
+  deleteAlarm: (id) => ipcRenderer.invoke('alarms:delete', id),
+  alarmStop: (id) => ipcRenderer.invoke('alarm:stop', id),
+  alarmSnooze: (id) => ipcRenderer.invoke('alarm:snooze', id),
+  onAlarmRing: (callback) => ipcRenderer.on('alarm-ring', (_event, payload) => callback(payload)),
+  onAlarmStop: (callback) => ipcRenderer.on('alarm-stop', (_event, payload) => callback(payload))
 });
